@@ -41,4 +41,21 @@ class Cliente extends Model
             'id'
         );
     }
+
+    protected static function booted(): void
+    {
+        static::saved(function (Cliente $cliente) {
+            if ($cliente->wasChanged(['nombre', 'nombre_comercial'])) {
+                try {
+                    $nuevoNombre = trim($cliente->nombre ?: ($cliente->nombre_comercial ?: ('Cliente #' . $cliente->id)));
+                    if ($nuevoNombre !== '') {
+                        SuscripcionGestionRemota::where('cliente_id', $cliente->id)
+                            ->update(['cliente_nombre' => $nuevoNombre]);
+                    }
+                } catch (\Throwable $e) {
+                    // Silencioso si la tabla aún no existe
+                }
+            }
+        });
+    }
 }

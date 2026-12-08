@@ -307,6 +307,8 @@ export interface SuscripcionServicio {
   codigo: string;
   cliente_id: string;
   cliente_nombre: string;
+  ubicacion_nombre?: string;
+  ubicacion_tipo?: 'negocio' | 'residencial';
   cliente_telefono?: string;
   cliente_email?: string;
   servicio_id?: string;
@@ -325,6 +327,7 @@ export interface SuscripcionServicio {
   tiene_deuda: boolean;
   meses_deuda_count: number;
   meses_deuda_detalle: string[]; // Ej. ["Agosto 2026", "Septiembre 2026"]
+  meses_pagados?: string[]; // Meses reales pagados con justificación
   deuda_acumulada: number;
   monto_a_cobrar: number; // deuda_acumulada + tarifa_mensual mes adelantado
   estado_cobro_mes_actual: EstadoCobroServicio;

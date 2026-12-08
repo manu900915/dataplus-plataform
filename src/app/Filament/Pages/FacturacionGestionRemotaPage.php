@@ -9,11 +9,10 @@ use App\Models\Servicio;
 use App\Models\SuscripcionGestionRemota;
 use App\Services\ChatwootService;
 use App\Services\ClienteSyncService;
-use Carbon\Carbon;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
 
 class FacturacionGestionRemotaPage extends Page
 {
@@ -25,14 +24,14 @@ class FacturacionGestionRemotaPage extends Page
     protected static ?int $navigationSort = 0;
     protected static string $view = "filament.pages.facturacion-servicios";
 
-    // Propiedades reactivas de filtro
+    // Propiedades de estado (respaldo Livewire / compatibilidad)
     public string $activeTab = "cobros";
     public string $filtroEstado = "todos";
     public string $filtroMoneda = "todas";
     public string $busqueda = "";
     public string $periodoReporte = "mensual";
 
-    // Estado de modales y formularios reactivos
+    // Estado de modales y formularios (respaldo Livewire)
     public bool $modalPagoOpen = false;
     public ?int $selectedSuscripcionId = null;
     public string $formMontoPagado = "";
@@ -45,9 +44,9 @@ class FacturacionGestionRemotaPage extends Page
     public string $formComprobanteUrl = "";
     public string $formComprobanteNombre = "";
 
-    // Modal de Nueva Suscripción
     public bool $modalNuevaSubOpen = false;
     public string $newSubClienteNombre = "";
+    public string $newSubUbicacionNombre = "";
     public string $newSubClienteTelefono = "";
     public string $newSubSolucion = "Router 4G LTE Huawei B310";
     public string $newSubSim = "";
@@ -57,10 +56,10 @@ class FacturacionGestionRemotaPage extends Page
     public int $newSubMesesPeriodo = 1;
     public string $newSubNotas = "";
 
-    // Modal de Edición de Suscripción (Tarifa, Deuda Previa, Teléfono, SIM para la Contadora)
     public bool $modalEditarSubOpen = false;
     public ?int $editSubId = null;
     public string $editSubClienteNombre = "";
+    public string $editSubUbicacionNombre = "";
     public string $editSubClienteTelefono = "";
     public string $editSubSolucion = "";
     public string $editSubSim = "";
@@ -74,13 +73,23 @@ class FacturacionGestionRemotaPage extends Page
     public string $editSubNotas = "";
     public bool $editSubActivo = true;
 
-    // Modal Visor de Comprobante
     public bool $modalVisorOpen = false;
     public ?array $comprobanteActual = null;
 
-    // Modal Recibo Oficial
     public bool $modalReciboOpen = false;
     public ?array $reciboActual = null;
+
+    // Memoización por petición HTTP para evitar consultas duplicadas en cada render
+    protected ?Collection $memoSubs = null;
+    protected ?Collection $memoPagos = null;
+    protected ?array $memoClientPayload = null;
+
+    protected function resetMemos(): void
+    {
+        $this->memoSubs = null;
+        $this->memoPagos = null;
+        $this->memoClientPayload = null;
+    }
 
     public function mount(): void
     {
@@ -105,8 +114,109 @@ class FacturacionGestionRemotaPage extends Page
         return true;
     }
 
+    protected function getAllActiveSubs(): Collection
+    {
+        if ($this->memoSubs === null) {
+            $this->memoSubs = SuscripcionGestionRemota::query()
+                ->with(['servicio.ubicacion', 'ubicacion', 'cliente', 'pagos'])
+                ->where("activo", true)
+                ->orderBy("tiene_deuda", "desc")
+                ->orderBy("deuda_acumulada", "desc")
+                ->orderBy("id", "asc")
+                ->get();
+        }
+
+        return $this->memoSubs;
+    }
+
+    protected function getAllPagos(): Collection
+    {
+        if ($this->memoPagos === null) {
+            $this->memoPagos = PagoGestionRemota::query()
+                ->with(['suscripcion.ubicacion', 'suscripcion.servicio.ubicacion'])
+                ->orderBy("fecha_pago", "desc")
+                ->orderBy("id", "desc")
+                ->get();
+        }
+
+        return $this->memoPagos;
+    }
+
     /**
-     * Obtener métricas y KPIs principales
+     * Convierte un nombre legible de mes ("Octubre 2026") a formato YYYY-MM para ultimo_mes_pagado.
+     */
+    protected function parseMesLabelToYearMonth(string $label): ?string
+    {
+        $meses = [
+            'enero' => '01',
+            'febrero' => '02',
+            'marzo' => '03',
+            'abril' => '04',
+            'mayo' => '05',
+            'junio' => '06',
+            'julio' => '07',
+            'agosto' => '08',
+            'septiembre' => '09',
+            'setiembre' => '09',
+            'octubre' => '10',
+            'noviembre' => '11',
+            'diciembre' => '12',
+        ];
+
+        $norm = mb_strtolower(trim($label));
+        if (preg_match('/^(\d{4})-(\d{2})$/', $norm, $m)) {
+            return $m[1] . '-' . $m[2];
+        }
+
+        foreach ($meses as $nombre => $num) {
+            if (str_contains($norm, $nombre)) {
+                $anio = preg_match('/(20\d{2})/', $norm, $ym) ? $ym[1] : now()->format('Y');
+                return "{$anio}-{$num}";
+            }
+        }
+
+        return null;
+    }
+
+    protected function resolveUltimoMesPagadoFromList(array $mesesPagados): ?string
+    {
+        $ymList = [];
+        foreach ($mesesPagados as $label) {
+            $ym = $this->parseMesLabelToYearMonth((string) $label);
+            if ($ym) {
+                $ymList[] = $ym;
+            }
+        }
+        if (empty($ymList)) {
+            return null;
+        }
+        sort($ymList);
+        return end($ymList);
+    }
+
+    protected function normalizeMesesPagados($raw): array
+    {
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            $arr = is_array($decoded) ? $decoded : explode(',', $raw);
+        } elseif (is_array($raw)) {
+            $arr = $raw;
+        } else {
+            return [];
+        }
+
+        $clean = [];
+        foreach ($arr as $item) {
+            $txt = trim((string) $item);
+            if ($txt !== '' && !in_array($txt, $clean, true)) {
+                $clean[] = $txt;
+            }
+        }
+        return $clean;
+    }
+
+    /**
+     * Obtener métricas y KPIs principales (sin repetir queries)
      */
     public function getMetricas(): array
     {
@@ -115,7 +225,7 @@ class FacturacionGestionRemotaPage extends Page
         $diasRestantes15 = max(0, 15 - $diaDelMes);
         $periodoVencido = $diaDelMes > 15;
 
-        $subs = SuscripcionGestionRemota::where("activo", true)->get();
+        $subs = $this->getAllActiveSubs();
 
         $recaudadoCup = 0.0;
         $recaudadoUsd = 0.0;
@@ -160,7 +270,6 @@ class FacturacionGestionRemotaPage extends Page
         $porcentajeAlDia = $totalSuscripciones > 0 ? (int) round(($alDiaCount / $totalSuscripciones) * 100) : 100;
 
         return [
-            // camelCase
             "diaDelMes" => $diaDelMes,
             "diasRestantes15" => $diasRestantes15,
             "periodoVencido" => $periodoVencido,
@@ -178,7 +287,6 @@ class FacturacionGestionRemotaPage extends Page
             "alDiaCount" => $alDiaCount,
             "porcentajeAlDia" => $porcentajeAlDia,
 
-            // snake_case
             "dia_del_mes" => $diaDelMes,
             "dias_restantes_15" => $diasRestantes15,
             "periodo_vencido" => $periodoVencido,
@@ -199,48 +307,49 @@ class FacturacionGestionRemotaPage extends Page
     }
 
     /**
-     * Suscripciones con filtros aplicados
+     * Suscripciones con filtros aplicados (sobre colección memoizada)
      */
     public function getSuscripciones()
     {
-        $query = SuscripcionGestionRemota::query()
-            ->with(['servicio.ubicacion'])
-            ->where("activo", true);
+        $subs = $this->getAllActiveSubs();
 
-        if ($this->filtroEstado !== "todos") {
-            if (in_array($this->filtroEstado, ['cobrados', 'cobrado'], true)) {
-                $query->where("estado_cobro", "cobrado");
-            } elseif (in_array($this->filtroEstado, ['pendientes', 'pendiente'], true)) {
-                $query->where("estado_cobro", "pendiente");
-            } elseif (in_array($this->filtroEstado, ['mora', 'vencido'], true)) {
-                $query->where(function ($q) {
-                    $q->where("estado_cobro", "vencido")
-                      ->orWhere("tiene_deuda", true)
-                      ->orWhere("deuda_acumulada", ">", 0);
-                });
-            } else {
-                $query->where("estado_cobro", $this->filtroEstado);
+        return $subs->filter(function (SuscripcionGestionRemota $sub) {
+            if ($this->filtroEstado !== "todos") {
+                if (in_array($this->filtroEstado, ['cobrados', 'cobrado'], true) && $sub->estado_cobro !== 'cobrado') {
+                    return false;
+                }
+                if (in_array($this->filtroEstado, ['pendientes', 'pendiente'], true) && $sub->estado_cobro !== 'pendiente') {
+                    return false;
+                }
+                if (in_array($this->filtroEstado, ['mora', 'vencido'], true)) {
+                    $esMora = $sub->estado_cobro === 'vencido' || $sub->tiene_deuda || (float) $sub->deuda_acumulada > 0;
+                    if (!$esMora) {
+                        return false;
+                    }
+                }
             }
-        }
 
-        if ($this->filtroMoneda !== "todas") {
-            $query->where("moneda", $this->filtroMoneda);
-        }
+            if ($this->filtroMoneda !== "todas" && $sub->moneda !== $this->filtroMoneda) {
+                return false;
+            }
 
-        if (!empty($this->busqueda)) {
-            $term = "%" . $this->busqueda . "%";
-            $query->where(function ($q) use ($term) {
-                $q->where("cliente_nombre", "like", $term)
-                  ->orWhere("codigo", "like", $term)
-                  ->orWhere("sim_numero", "like", $term)
-                  ->orWhere("tipo_solucion", "like", $term);
-            });
-        }
+            if (!empty($this->busqueda)) {
+                $needle = mb_strtolower(trim($this->busqueda));
+                $haystack = mb_strtolower(implode(' ', [
+                    $sub->cliente_nombre,
+                    $sub->ubicacion_mostrable ?? '',
+                    $sub->codigo,
+                    $sub->sim_numero ?? '',
+                    $sub->tipo_solucion ?? '',
+                    $sub->cliente_telefono ?? '',
+                ]));
+                if (!str_contains($haystack, $needle)) {
+                    return false;
+                }
+            }
 
-        return $query->orderBy("tiene_deuda", "desc")
-                     ->orderBy("deuda_acumulada", "desc")
-                     ->orderBy("id", "asc")
-                     ->get();
+            return true;
+        })->values();
     }
 
     /**
@@ -250,10 +359,12 @@ class FacturacionGestionRemotaPage extends Page
     {
         $hace7Dias = now()->subDays(7)->startOfDay();
 
-        return PagoGestionRemota::where("fecha_pago", ">=", $hace7Dias)
-            ->with("suscripcion")
-            ->orderBy("fecha_pago", "desc")
-            ->get();
+        return $this->getAllPagos()->filter(function (PagoGestionRemota $pago) use ($hace7Dias) {
+            if (!$pago->fecha_pago) {
+                return false;
+            }
+            return $pago->fecha_pago->greaterThanOrEqualTo($hace7Dias);
+        })->values();
     }
 
     /**
@@ -261,24 +372,22 @@ class FacturacionGestionRemotaPage extends Page
      */
     public function getMayoresDeudores()
     {
-        return SuscripcionGestionRemota::where("activo", true)
-            ->where(function ($q) {
-                $q->where("tiene_deuda", true)
-                  ->orWhere("deuda_acumulada", ">", 0)
-                  ->orWhere("meses_deuda_count", ">", 0);
+        return $this->getAllActiveSubs()
+            ->filter(function (SuscripcionGestionRemota $sub) {
+                return $sub->tiene_deuda || (float) $sub->deuda_acumulada > 0 || (int) $sub->meses_deuda_count > 0;
             })
-            ->orderBy("deuda_acumulada", "desc")
-            ->get();
+            ->sortByDesc(fn ($s) => (float) $s->deuda_acumulada)
+            ->values();
     }
 
     /**
-     * Datos para reportes temporales con estructura completa y robusta
+     * Datos para reportes temporales (deterministas, sin consultas repetidas)
      */
-    public function getDatosReporteTemporal(): array
+    public function getDatosReporteTemporal(?string $periodoOverride = null): array
     {
-        $p = $this->periodoReporte;
-        $subs = SuscripcionGestionRemota::where("activo", true)->get();
-        $pagos = PagoGestionRemota::all();
+        $p = $periodoOverride ?? $this->periodoReporte;
+        $subs = $this->getAllActiveSubs();
+        $pagos = $this->getAllPagos();
 
         $totalCupCobrado = (float) $pagos->where("moneda", "CUP")->sum("monto_pagado");
         $totalUsdCobrado = (float) $pagos->where("moneda", "USD")->sum("monto_pagado");
@@ -289,11 +398,14 @@ class FacturacionGestionRemotaPage extends Page
 
         if ($p === "mensual") {
             $meses = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre"];
+            $historicoBaseCup = [8400, 9100, 9600, 8800, 9900, 10200, 9500, 8700, 9300, 0];
+            $historicoBaseUsd = [135, 145, 160, 140, 175, 180, 155, 140, 150, 0];
+
             foreach ($meses as $i => $m) {
                 $esActual = ($m === "Octubre");
-                $cupCobrado = $esActual ? $totalCupCobrado : ($totalCupCobrado > 0 ? rand(7000, 11000) : 0);
-                $usdCobrado = $esActual ? $totalUsdCobrado : ($totalUsdCobrado > 0 ? rand(120, 200) : 0);
-                $pct = $esActual ? ($totalCupCobrado > 0 ? min(100, round(($totalCupCobrado / 24500) * 100)) : 0) : 95;
+                $cupCobrado = $esActual ? $totalCupCobrado : ($totalCupCobrado > 0 ? $historicoBaseCup[$i] : 0);
+                $usdCobrado = $esActual ? $totalUsdCobrado : ($totalUsdCobrado > 0 ? $historicoBaseUsd[$i] : 0);
+                $pct = $esActual ? ($totalCupCobrado > 0 ? min(100, (int) round(($totalCupCobrado / 24500) * 100)) : 0) : ($cupCobrado > 0 ? 95 : 0);
 
                 $filas[] = [
                     "periodo" => $m . " 2026",
@@ -302,7 +414,7 @@ class FacturacionGestionRemotaPage extends Page
                     "usd_cobrado" => $usdCobrado,
                     "cup_deuda" => $esActual ? $totalCupDeuda : 0,
                     "usd_deuda" => $esActual ? $totalUsdDeuda : 0,
-                    "total_cobros" => $esActual ? $pagos->count() : ($cupCobrado > 0 ? rand(6, 12) : 0),
+                    "total_cobros" => $esActual ? $pagos->count() : ($cupCobrado > 0 ? 8 : 0),
                     "porcentaje_meta" => $pct,
                     "cumplimiento" => "{$pct}%",
                 ];
@@ -380,7 +492,6 @@ class FacturacionGestionRemotaPage extends Page
                 ],
             ];
         } else {
-            // Anual
             $filas = [
                 [
                     "periodo" => "Año 2025 (Histórico)",
@@ -416,11 +527,142 @@ class FacturacionGestionRemotaPage extends Page
     }
 
     /**
-     * Sincronizar clientes con la tabla de Facturación (base 0 para nuevos)
+     * Payload completo para Alpine.js (pestañas, filtros, modales 0ms y gráficas sin roundtrip)
+     */
+    public function buildClientPayload(): array
+    {
+        if ($this->memoClientPayload !== null) {
+            return $this->memoClientPayload;
+        }
+
+        $subs = $this->getAllActiveSubs();
+        $pagosSemana = $this->getPagosSemana();
+
+        $subsPayload = $subs->map(function (SuscripcionGestionRemota $sub) {
+            $ultimoPago = $sub->pagos->sortByDesc('id')->first();
+            $mesesPagados = $sub->meses_pagados_list;
+            if (empty($mesesPagados) && $ultimoPago && !empty($ultimoPago->mes_servicio)) {
+                $mesesPagados = array_values(array_filter(array_map('trim', explode(',', (string) $ultimoPago->mes_servicio))));
+            }
+
+            $ubNombre = $sub->ubicacion_mostrable ?? '';
+            $ubTipo = $sub->ubicacion_tipo_efectivo ?? '';
+
+            return [
+                'id' => (int) $sub->id,
+                'codigo' => (string) $sub->codigo,
+                'cliente_id' => $sub->cliente_id ? (int) $sub->cliente_id : null,
+                'cliente_ubicacion_id' => $sub->cliente_ubicacion_id ? (int) $sub->cliente_ubicacion_id : ($sub->servicio?->cliente_ubicacion_id ? (int) $sub->servicio->cliente_ubicacion_id : null),
+                'servicio_id' => $sub->servicio_id ? (int) $sub->servicio_id : null,
+                'cliente_nombre' => (string) $sub->cliente_nombre,
+                'ubicacion_nombre' => $ubNombre,
+                'ubicacion_tipo' => $ubTipo,
+                'cliente_display' => $sub->cliente_con_ubicacion,
+                'cliente_telefono' => (string) ($sub->cliente_telefono ?? ''),
+                'tipo_solucion' => (string) ($sub->tipo_solucion ?: 'Router 4G LTE'),
+                'sim_numero' => (string) ($sub->sim_numero ?? ''),
+                'moneda' => (string) ($sub->moneda ?: 'CUP'),
+                'monto_mensual' => (float) ($sub->monto_mensual ?? 0),
+                'tarifa_mensual' => (float) ($sub->monto_mensual ?? 0),
+                'periodicidad_pago' => $sub->periodicidad_efectiva,
+                'meses_periodo' => $sub->meses_facturacion,
+                'periodicidad_label' => $sub->periodicidad_label,
+                'monto_periodo' => (float) $sub->monto_periodo,
+                'deuda_acumulada' => (float) ($sub->deuda_acumulada ?? 0),
+                'meses_deuda_count' => (int) ($sub->meses_deuda_count ?? 0),
+                'tiene_deuda' => (bool) ($sub->tiene_deuda || (float) $sub->deuda_acumulada > 0 || (int) $sub->meses_deuda_count > 0),
+                'monto_a_cobrar' => (float) $sub->monto_a_cobrar,
+                'dia_pago_limite' => (int) ($sub->dia_pago_limite ?: 15),
+                'ultimo_mes_pagado' => (string) ($sub->ultimo_mes_pagado ?? ''),
+                'meses_pagados' => $mesesPagados,
+                'estado_cobro' => (string) ($sub->estado_cobro ?? 'pendiente'),
+                'estado_cobro_mes_actual' => $sub->estado_cobro_mes_actual,
+                'activo' => (bool) $sub->activo,
+                'notas' => (string) ($sub->notas ?? ''),
+                'ultimo_pago' => $ultimoPago ? [
+                    'codigo_pago' => (string) $ultimoPago->codigo_pago,
+                    'fecha_pago' => $ultimoPago->fecha_pago ? $ultimoPago->fecha_pago->format('d/m/Y') : now()->format('d/m/Y'),
+                    'mes_servicio' => (string) ($ultimoPago->mes_servicio ?? ''),
+                    'monto_pagado' => (float) $ultimoPago->monto_pagado,
+                    'metodo_pago' => ucfirst((string) $ultimoPago->metodo_pago),
+                    'numero_transaccion' => (string) ($ultimoPago->numero_transaccion ?: 'N/A'),
+                    'efectivo_quien_recibe' => (string) ($ultimoPago->efectivo_quien_recibe ?: ($ultimoPago->registrado_por ?: 'Admin Finanzas')),
+                    'notas' => (string) ($ultimoPago->notas ?? ''),
+                ] : null,
+            ];
+        })->values()->all();
+
+        $pagosSemanaPayload = $pagosSemana->map(function (PagoGestionRemota $pago) {
+            $ub = trim((string) ($pago->ubicacion_nombre ?: ($pago->suscripcion?->ubicacion_mostrable ?? '')));
+            return [
+                'id' => (int) $pago->id,
+                'suscripcion_id' => (int) ($pago->suscripcion_id ?? 0),
+                'codigo_pago' => (string) $pago->codigo_pago,
+                'cliente_nombre' => (string) $pago->cliente_nombre,
+                'ubicacion_nombre' => $ub,
+                'cliente_display' => ($ub !== '' && strcasecmp($ub, (string) $pago->cliente_nombre) !== 0)
+                    ? "{$pago->cliente_nombre} — {$ub}"
+                    : (string) $pago->cliente_nombre,
+                'mes_servicio' => (string) ($pago->mes_servicio ?? ''),
+                'fecha_pago' => $pago->fecha_pago ? $pago->fecha_pago->format('d/m/Y') : '',
+                'metodo_pago' => (string) $pago->metodo_pago,
+                'numero_transaccion' => (string) ($pago->numero_transaccion ?? ''),
+                'monto_pagado' => (float) $pago->monto_pagado,
+                'moneda' => (string) ($pago->moneda ?: 'CUP'),
+                'comprobante_url' => (string) ($pago->comprobante_url ?? ''),
+                'comprobante_nombre' => (string) ($pago->comprobante_nombre ?? ''),
+                'notas' => (string) ($pago->notas ?? ''),
+            ];
+        })->values()->all();
+
+        $clientesPayload = Cliente::query()
+            ->where('activo', true)
+            ->with(['ubicaciones' => fn ($q) => $q->orderBy('nombre')])
+            ->orderBy('nombre')
+            ->get(['id', 'nombre', 'nombre_comercial', 'telefono'])
+            ->map(function (Cliente $c) {
+                return [
+                    'id' => (int) $c->id,
+                    'nombre' => trim($c->nombre ?: ($c->nombre_comercial ?: ('Cliente #' . $c->id))),
+                    'telefono' => trim((string) ($c->telefono ?? '')),
+                    'ubicaciones' => $c->ubicaciones->map(fn (ClienteUbicacion $u) => [
+                        'id' => (int) $u->id,
+                        'nombre' => (string) $u->nombre,
+                        'tipo' => (string) ($u->tipo ?? 'negocio'),
+                        'contacto_telefono' => trim((string) ($u->contacto_telefono ?? '')),
+                    ])->values()->all(),
+                ];
+            })->values()->all();
+
+        $this->memoClientPayload = [
+            'metricas' => $this->getMetricas(),
+            'suscripciones' => $subsPayload,
+            'pagosSemana' => $pagosSemanaPayload,
+            'reportes' => [
+                'mensual' => $this->getDatosReporteTemporal('mensual'),
+                'trimestral' => $this->getDatosReporteTemporal('trimestral'),
+                'semestral' => $this->getDatosReporteTemporal('semestral'),
+                'anual' => $this->getDatosReporteTemporal('anual'),
+            ],
+            'clientes' => $clientesPayload,
+            'defaultReceptor' => Auth::user()?->name ?? 'Responsable Finanzas',
+            'todayIso' => now()->format('Y-m-d'),
+        ];
+
+        return $this->memoClientPayload;
+    }
+
+    protected function broadcastUpdatedPayload(): void
+    {
+        $this->resetMemos();
+        $this->dispatch('facturacion-updated', payload: $this->buildClientPayload());
+    }
+
+    /**
+     * Sincronizar clientes con la tabla de Facturación (incluyendo todas las locaciones)
      */
     public function sincronizarClientes(): void
     {
-        // 1. Sincronizar prioritariamente los clientes con Servicio de Gestión Remota activo
         $serviciosGR = Servicio::where('tipo', 'Gestion_Remota')
             ->with(['ubicacion.cliente'])
             ->get();
@@ -441,15 +683,16 @@ class FacturacionGestionRemotaPage extends Page
                 }
             }
 
+            $this->broadcastUpdatedPayload();
+
             Notification::make()
                 ->title('Clientes con Gestión Remota Sincronizados')
-                ->body("{$serviciosGR->count()} servicios de Gestión Remota procesados. {$agregados} registros agregados a facturación y {$actualizados} actualizados.")
+                ->body("{$serviciosGR->count()} servicios de Gestión Remota procesados. {$agregados} registros agregados y {$actualizados} actualizados con su locación.")
                 ->success()
                 ->send();
             return;
         }
 
-        // 2. Si no hay servicios creados aún, sincronizar desde Directorio de Clientes
         if (Cliente::count() === 0) {
             try {
                 /** @var ClienteSyncService $syncService */
@@ -460,7 +703,7 @@ class FacturacionGestionRemotaPage extends Page
             }
         }
 
-        $clientes = Cliente::where('activo', true)->orderBy('nombre')->get();
+        $clientes = Cliente::where('activo', true)->with('ubicaciones')->orderBy('nombre')->get();
         if ($clientes->isEmpty()) {
             Notification::make()
                 ->title('No hay clientes registrados')
@@ -472,58 +715,103 @@ class FacturacionGestionRemotaPage extends Page
 
         foreach ($clientes as $c) {
             $nombre = trim($c->nombre ?: ('Cliente #' . $c->id));
-            if (empty($nombre)) continue;
+            if (empty($nombre)) {
+                continue;
+            }
 
-            $tel = trim($c->telefono ?: ($c->contactos()->first()?->telefono ?? ''));
-
-            $sub = SuscripcionGestionRemota::where('cliente_id', $c->id)
-                ->orWhereRaw('LOWER(TRIM(cliente_nombre)) = ?', [strtolower($nombre)])
-                ->first();
-
-            if (!$sub) {
-                $nextNum = ((int) (SuscripcionGestionRemota::max('id') ?? 0)) + 1;
-                $codigo = "SUB-" . str_pad((string) $nextNum, 3, "0", STR_PAD_LEFT);
-                while (SuscripcionGestionRemota::where('codigo', $codigo)->exists()) {
-                    $nextNum++;
+            $ubicaciones = $c->ubicaciones;
+            if ($ubicaciones->isEmpty()) {
+                $tel = trim($c->telefono ?: ($c->contactos()->first()?->telefono ?? ''));
+                $sub = SuscripcionGestionRemota::where('cliente_id', $c->id)
+                    ->whereNull('cliente_ubicacion_id')
+                    ->first();
+                if (!$sub) {
+                    $nextNum = ((int) (SuscripcionGestionRemota::max('id') ?? 0)) + 1;
                     $codigo = "SUB-" . str_pad((string) $nextNum, 3, "0", STR_PAD_LEFT);
+                    while (SuscripcionGestionRemota::where('codigo', $codigo)->exists()) {
+                        $nextNum++;
+                        $codigo = "SUB-" . str_pad((string) $nextNum, 3, "0", STR_PAD_LEFT);
+                    }
+                    SuscripcionGestionRemota::create([
+                        'codigo' => $codigo,
+                        'cliente_id' => $c->id,
+                        'cliente_nombre' => $nombre,
+                        'cliente_telefono' => $tel,
+                        'servicio_tipo' => 'Gestion_Remota',
+                        'tipo_solucion' => 'Router 4G LTE',
+                        'sim_numero' => '',
+                        'moneda' => 'CUP',
+                        'monto_mensual' => 0.00,
+                        'dia_pago_limite' => 15,
+                        'mes_adelantado' => true,
+                        'tiene_deuda' => false,
+                        'meses_deuda_count' => 0,
+                        'meses_deuda_detalle' => json_encode([]),
+                        'deuda_acumulada' => 0.00,
+                        'ultimo_mes_pagado' => null,
+                        'meses_pagados' => [],
+                        'estado_cobro' => 'pendiente',
+                        'activo' => true,
+                        'notas' => 'Sincronizado desde Directorio de Clientes.',
+                    ]);
+                    $agregados++;
                 }
-
-                SuscripcionGestionRemota::create([
-                    'codigo' => $codigo,
-                    'cliente_id' => $c->id,
-                    'cliente_nombre' => $nombre,
-                    'cliente_telefono' => $tel,
-                    'servicio_tipo' => 'Gestion_Remota',
-                    'tipo_solucion' => 'Router 4G LTE',
-                    'sim_numero' => '',
-                    'moneda' => 'CUP',
-                    'monto_mensual' => 0.00,
-                    'dia_pago_limite' => 15,
-                    'mes_adelantado' => true,
-                    'tiene_deuda' => false,
-                    'meses_deuda_count' => 0,
-                    'meses_deuda_detalle' => json_encode([]),
-                    'deuda_acumulada' => 0.00,
-                    'ultimo_mes_pagado' => null,
-                    'estado_cobro' => 'pendiente',
-                    'activo' => true,
-                    'notas' => 'Sincronizado desde Directorio de Clientes. Tarifa y deuda en $0.00 CUP para asignación por contabilidad.',
-                ]);
-                $agregados++;
             } else {
-                $cambios = [];
-                if (!$sub->cliente_id) $cambios['cliente_id'] = $c->id;
-                if (empty($sub->cliente_telefono) && !empty($tel)) $cambios['cliente_telefono'] = $tel;
-                if (!empty($cambios)) {
-                    $sub->update($cambios);
-                    $actualizados++;
+                foreach ($ubicaciones as $ub) {
+                    $tel = trim($ub->contacto_telefono ?: ($c->telefono ?: ($c->contactos()->first()?->telefono ?? '')));
+                    $sub = SuscripcionGestionRemota::where('cliente_ubicacion_id', $ub->id)->first();
+                    if (!$sub) {
+                        $nextNum = ((int) (SuscripcionGestionRemota::max('id') ?? 0)) + 1;
+                        $codigo = "SUB-" . str_pad((string) $nextNum, 3, "0", STR_PAD_LEFT);
+                        while (SuscripcionGestionRemota::where('codigo', $codigo)->exists()) {
+                            $nextNum++;
+                            $codigo = "SUB-" . str_pad((string) $nextNum, 3, "0", STR_PAD_LEFT);
+                        }
+                        SuscripcionGestionRemota::create([
+                            'codigo' => $codigo,
+                            'cliente_id' => $c->id,
+                            'cliente_ubicacion_id' => $ub->id,
+                            'cliente_nombre' => $nombre,
+                            'ubicacion_nombre' => $ub->nombre,
+                            'ubicacion_tipo' => $ub->tipo,
+                            'cliente_telefono' => $tel,
+                            'servicio_tipo' => 'Gestion_Remota',
+                            'tipo_solucion' => 'Router 4G LTE',
+                            'sim_numero' => '',
+                            'moneda' => 'CUP',
+                            'monto_mensual' => 0.00,
+                            'dia_pago_limite' => 15,
+                            'mes_adelantado' => true,
+                            'tiene_deuda' => false,
+                            'meses_deuda_count' => 0,
+                            'meses_deuda_detalle' => json_encode([]),
+                            'deuda_acumulada' => 0.00,
+                            'ultimo_mes_pagado' => null,
+                            'meses_pagados' => [],
+                            'estado_cobro' => 'pendiente',
+                            'activo' => true,
+                            'notas' => 'Sincronizado desde Directorio de Clientes / Locaciones.',
+                        ]);
+                        $agregados++;
+                    } else {
+                        $cambios = [];
+                        if ($sub->ubicacion_nombre !== $ub->nombre) $cambios['ubicacion_nombre'] = $ub->nombre;
+                        if ($sub->ubicacion_tipo !== $ub->tipo) $cambios['ubicacion_tipo'] = $ub->tipo;
+                        if (!empty($tel) && empty($sub->cliente_telefono)) $cambios['cliente_telefono'] = $tel;
+                        if (!empty($cambios)) {
+                            $sub->update($cambios);
+                            $actualizados++;
+                        }
+                    }
                 }
             }
         }
 
+        $this->broadcastUpdatedPayload();
+
         Notification::make()
             ->title('Sincronización de Clientes Completada')
-            ->body("{$agregados} clientes sincronizados en base $0.00. {$actualizados} registros actualizados.")
+            ->body("{$agregados} registros sincronizados en base $0.00. {$actualizados} actualizados.")
             ->success()
             ->send();
     }
@@ -533,18 +821,14 @@ class FacturacionGestionRemotaPage extends Page
      */
     public function reiniciarDatosFacturacion(): void
     {
-        // 1. Limpiar pagos de prueba
         PagoGestionRemota::truncate();
-
-        // 2. Limpiar suscripciones de prueba
         SuscripcionGestionRemota::truncate();
 
-        // 3. Re-sincronizar todos los clientes reales con mensualidad 0 y deuda 0
         $this->sincronizarClientes();
 
         Notification::make()
             ->title('Datos de Facturación Reiniciados')
-            ->body('Se limpiaron los registros de prueba. Todos los clientes quedaron listos con mensualidad y deuda en $0.00.')
+            ->body('Se limpiaron los registros de prueba. Todos los clientes y sus locaciones quedaron listos con mensualidad y deuda en $0.00.')
             ->success()
             ->send();
     }
@@ -568,7 +852,103 @@ class FacturacionGestionRemotaPage extends Page
     }
 
     /**
-     * Abrir modal para editar suscripción (Contadora)
+     * Guardar edición vía Payload directo desde Alpine (1 sola petición atómica)
+     */
+    public function guardarEdicionPayload(array $data): void
+    {
+        $subId = (int) ($data['id'] ?? 0);
+        if (!$subId) {
+            return;
+        }
+
+        $sub = SuscripcionGestionRemota::find($subId);
+        if (!$sub) {
+            Notification::make()->title('Suscripción no encontrada')->danger()->send();
+            return;
+        }
+
+        $clienteNombre = trim((string) ($data['cliente_nombre'] ?? $sub->cliente_nombre));
+        if ($clienteNombre === '') {
+            $clienteNombre = $sub->cliente_nombre;
+        }
+        $ubicacionNombre = trim((string) ($data['ubicacion_nombre'] ?? ''));
+        $ubicacionTipo = trim((string) ($data['ubicacion_tipo'] ?? '')) ?: $sub->ubicacion_tipo;
+
+        $monto = max(0, floatval($data['monto_mensual'] ?? 0));
+        $moneda = in_array(strtoupper((string) ($data['moneda'] ?? 'CUP')), ['CUP', 'USD'], true)
+            ? strtoupper((string) $data['moneda'])
+            : 'CUP';
+        $periodicidad = in_array($data['periodicidad_pago'] ?? 'mensual', ['mensual', 'trimestral', 'personalizado'], true)
+            ? $data['periodicidad_pago']
+            : 'mensual';
+        $mesesPeriodo = match ($periodicidad) {
+            'trimestral' => 3,
+            'personalizado' => max(1, intval($data['meses_periodo'] ?? 1)),
+            default => 1,
+        };
+        $deuda = max(0, floatval($data['deuda_acumulada'] ?? 0));
+        $mesesDeuda = max(0, intval($data['meses_deuda_count'] ?? 0));
+        $tieneDeuda = ($deuda > 0 || $mesesDeuda > 0);
+
+        $mesesPagados = $this->normalizeMesesPagados($data['meses_pagados'] ?? []);
+        $ultimoMesPagado = $this->resolveUltimoMesPagadoFromList($mesesPagados) ?? $sub->ultimo_mes_pagado;
+
+        $estadoInput = (string) ($data['estado_cobro'] ?? '');
+        if ($tieneDeuda) {
+            $estado = 'vencido';
+        } elseif (in_array($estadoInput, ['cobrado', 'pendiente', 'vencido'], true)) {
+            $estado = $estadoInput;
+        } elseif (!empty($mesesPagados)) {
+            $estado = 'cobrado';
+        } else {
+            $estado = 'pendiente';
+        }
+
+        $sub->update([
+            'cliente_nombre' => $clienteNombre,
+            'ubicacion_nombre' => $ubicacionNombre !== '' ? $ubicacionNombre : null,
+            'ubicacion_tipo' => $ubicacionTipo ?: null,
+            'cliente_telefono' => trim((string) ($data['cliente_telefono'] ?? '')),
+            'tipo_solucion' => trim((string) ($data['tipo_solucion'] ?? '')) ?: 'Router 4G LTE',
+            'sim_numero' => trim((string) ($data['sim_numero'] ?? '')),
+            'moneda' => $moneda,
+            'monto_mensual' => $monto,
+            'periodicidad_pago' => $periodicidad,
+            'meses_periodo' => $mesesPeriodo,
+            'deuda_acumulada' => $deuda,
+            'meses_deuda_count' => $mesesDeuda,
+            'tiene_deuda' => $tieneDeuda,
+            'dia_pago_limite' => intval($data['dia_pago_limite'] ?? 15) ?: 15,
+            'meses_pagados' => $mesesPagados,
+            'ultimo_mes_pagado' => $ultimoMesPagado,
+            'estado_cobro' => $estado,
+            'notas' => (string) ($data['notas'] ?? ''),
+            'activo' => array_key_exists('activo', $data) ? (bool) $data['activo'] : true,
+        ]);
+
+        // Mantener sincronizado el servicio de Gestión Remota vinculado si existe
+        if ($sub->servicio_id) {
+            Servicio::withoutEvents(function () use ($sub, $monto, $moneda, $periodicidad, $mesesPeriodo) {
+                Servicio::where('id', $sub->servicio_id)->update([
+                    'gr_mensualidad_monto' => $monto,
+                    'gr_mensualidad_moneda' => $moneda,
+                    'gr_periodicidad_pago' => $periodicidad,
+                    'gr_meses_pago' => $mesesPeriodo,
+                ]);
+            });
+        }
+
+        $this->broadcastUpdatedPayload();
+
+        Notification::make()
+            ->title('Parámetros actualizados')
+            ->body("Datos de {$sub->cliente_con_ubicacion} guardados exitosamente.")
+            ->success()
+            ->send();
+    }
+
+    /**
+     * Abrir modal para editar suscripción (respaldo Livewire)
      */
     public function abrirModalEditar(int $suscripcionId): void
     {
@@ -580,6 +960,7 @@ class FacturacionGestionRemotaPage extends Page
 
         $this->editSubId = $sub->id;
         $this->editSubClienteNombre = $sub->cliente_nombre;
+        $this->editSubUbicacionNombre = $sub->ubicacion_mostrable ?? '';
         $this->editSubClienteTelefono = $sub->cliente_telefono ?? '';
         $this->editSubSolucion = $sub->tipo_solucion ?? 'Router 4G LTE';
         $this->editSubSim = $sub->sim_numero ?? '';
@@ -596,100 +977,45 @@ class FacturacionGestionRemotaPage extends Page
         $this->modalEditarSubOpen = true;
     }
 
-    /**
-     * Guardar cambios de edición de la suscripción
-     */
     public function guardarEdicionSuscripcion(): void
     {
-        if (!$this->editSubId) {
-            return;
-        }
-
-        $sub = SuscripcionGestionRemota::find($this->editSubId);
-        if (!$sub) {
-            Notification::make()->title('Suscripción no encontrada')->danger()->send();
-            return;
-        }
-
-        $monto = max(0, floatval($this->editSubMonto));
-        $moneda = in_array($this->editSubMoneda, ['CUP', 'USD']) ? $this->editSubMoneda : 'CUP';
-        $periodicidad = in_array($this->editSubPeriodicidad, ['mensual', 'trimestral', 'personalizado'], true)
-            ? $this->editSubPeriodicidad
-            : 'mensual';
-        $mesesPeriodo = match ($periodicidad) {
-            'trimestral' => 3,
-            'personalizado' => max(1, intval($this->editSubMesesPeriodo)),
-            default => 1,
-        };
-        $deuda = max(0, floatval($this->editSubDeuda));
-        $meses = max(0, intval($this->editSubMesesDeuda));
-        $tieneDeuda = ($deuda > 0 || $meses > 0);
-
-        // Actualizar estado de cobro automáticamente según los nuevos valores (enum: cobrado, pendiente, vencido)
-        $estado = 'pendiente';
-        if ($tieneDeuda) {
-            $estado = 'vencido';
-        } elseif ($monto > 0) {
-            $yaPago = $sub->pagos()->where('mes_servicio', 'like', '%' . now()->format('Y') . '%')->exists();
-            $estado = $yaPago ? 'cobrado' : 'pendiente';
-        } else {
-            $estado = 'pendiente';
-        }
-
-        $sub->update([
-            'cliente_telefono' => trim($this->editSubClienteTelefono),
-            'tipo_solucion' => trim($this->editSubSolucion) ?: 'Router 4G LTE',
-            'sim_numero' => trim($this->editSubSim),
-            'moneda' => $moneda,
-            'monto_mensual' => $monto,
-            'periodicidad_pago' => $periodicidad,
-            'meses_periodo' => $mesesPeriodo,
-            'deuda_acumulada' => $deuda,
-            'meses_deuda_count' => $meses,
-            'tiene_deuda' => $tieneDeuda,
-            'dia_pago_limite' => intval($this->editSubDiaLimite) ?: 15,
-            'estado_cobro' => $estado,
+        $this->guardarEdicionPayload([
+            'id' => $this->editSubId,
+            'cliente_nombre' => $this->editSubClienteNombre,
+            'ubicacion_nombre' => $this->editSubUbicacionNombre,
+            'cliente_telefono' => $this->editSubClienteTelefono,
+            'tipo_solucion' => $this->editSubSolucion,
+            'sim_numero' => $this->editSubSim,
+            'moneda' => $this->editSubMoneda,
+            'monto_mensual' => $this->editSubMonto,
+            'periodicidad_pago' => $this->editSubPeriodicidad,
+            'meses_periodo' => $this->editSubMesesPeriodo,
+            'deuda_acumulada' => $this->editSubDeuda,
+            'meses_deuda_count' => $this->editSubMesesDeuda,
+            'dia_pago_limite' => $this->editSubDiaLimite,
             'notas' => $this->editSubNotas,
             'activo' => $this->editSubActivo,
         ]);
-
-        // Mantener sincronizado el servicio de Gestión Remota vinculado si existe
-        if ($sub->servicio_id) {
-            Servicio::withoutEvents(function () use ($sub, $monto, $moneda, $periodicidad, $mesesPeriodo) {
-                Servicio::where('id', $sub->servicio_id)->update([
-                    'gr_mensualidad_monto' => $monto,
-                    'gr_mensualidad_moneda' => $moneda,
-                    'gr_periodicidad_pago' => $periodicidad,
-                    'gr_meses_pago' => $mesesPeriodo,
-                ]);
-            });
-        }
-
         $this->modalEditarSubOpen = false;
-
-        Notification::make()
-            ->title('Parámetros actualizados')
-            ->body("Tarifa, periodicidad y datos de {$sub->cliente_nombre} guardados exitosamente.")
-            ->success()
-            ->send();
     }
 
     /**
-     * Abrir modal para registrar pago
+     * Abrir modal para registrar pago (respaldo Livewire)
      */
     public function abrirModalPago(int $suscripcionId): void
     {
         $sub = SuscripcionGestionRemota::find($suscripcionId);
-        if (!$sub) return;
+        if (!$sub) {
+            return;
+        }
 
         $this->selectedSuscripcionId = $sub->id;
-        $totalCobrar = $sub->monto_a_cobrar;
-        $this->formMontoPagado = (string) $totalCobrar;
+        $this->formMontoPagado = (string) $sub->monto_a_cobrar;
         $this->formFechaPago = now()->format("Y-m-d");
         $this->formMetodoPago = "transferencia";
         $this->formNumeroTransaccion = "";
         $this->formQuienRecibe = Auth::user()?->name ?? "Responsable Finanzas";
-        $this->formQuienEntrega = $sub->cliente_nombre;
+        $this->formQuienEntrega = $sub->cliente_con_ubicacion;
         $this->formNotasPago = "";
         $this->formComprobanteUrl = "";
         $this->formComprobanteNombre = "";
@@ -698,67 +1024,132 @@ class FacturacionGestionRemotaPage extends Page
     }
 
     /**
-     * Guardar registro de pago
+     * Guardar registro de pago vía Payload directo desde Alpine
      */
-    public function guardarPago(): void
+    public function guardarPagoPayload(array $data): void
     {
-        if (!$this->selectedSuscripcionId) return;
+        $subId = (int) ($data['suscripcion_id'] ?? 0);
+        if (!$subId) {
+            return;
+        }
 
-        $sub = SuscripcionGestionRemota::find($this->selectedSuscripcionId);
-        if (!$sub) return;
+        $sub = SuscripcionGestionRemota::find($subId);
+        if (!$sub) {
+            Notification::make()->title('Suscripción no encontrada')->danger()->send();
+            return;
+        }
 
-        $montoPagado = (float) $this->formMontoPagado;
+        $montoPagado = (float) ($data['monto_pagado'] ?? 0);
         if ($montoPagado <= 0) {
             Notification::make()->title("El monto pagado debe ser mayor a 0")->danger()->send();
             return;
         }
 
-        $codigoPago = "PAG-2026-" . str_pad((string) (PagoGestionRemota::count() + 1), 4, "0", STR_PAD_LEFT);
+        $metodoPago = in_array($data['metodo_pago'] ?? 'transferencia', ['transferencia', 'efectivo'], true)
+            ? $data['metodo_pago']
+            : 'transferencia';
+        $fechaPago = trim((string) ($data['fecha_pago'] ?? '')) ?: now()->format("Y-m-d");
+        $mesesNuevos = $this->normalizeMesesPagados($data['meses_pagados'] ?? []);
+        $mesServicioText = !empty($mesesNuevos)
+            ? implode(', ', $mesesNuevos)
+            : (trim((string) ($data['mes_servicio'] ?? '')) ?: now()->translatedFormat('F Y'));
+        $notasPago = trim((string) ($data['notas'] ?? ''));
 
-        $pago = PagoGestionRemota::create([
+        $nextPagoNum = ((int) (PagoGestionRemota::max('id') ?? 0)) + 1;
+        $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
+        while (PagoGestionRemota::where('codigo_pago', $codigoPago)->exists()) {
+            $nextPagoNum++;
+            $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
+        }
+
+        PagoGestionRemota::create([
             "codigo_pago" => $codigoPago,
             "suscripcion_id" => $sub->id,
             "cliente_nombre" => $sub->cliente_nombre,
-            "mes_servicio" => "Octubre 2026",
-            "fecha_pago" => $this->formFechaPago ?: now()->format("Y-m-d"),
+            "ubicacion_nombre" => $sub->ubicacion_mostrable,
+            "mes_servicio" => $mesServicioText,
+            "fecha_pago" => $fechaPago,
             "moneda" => $sub->moneda,
             "monto_esperado" => $sub->monto_a_cobrar,
             "monto_pagado" => $montoPagado,
-            "metodo_pago" => $this->formMetodoPago,
-            "numero_transaccion" => $this->formMetodoPago === "transferencia" ? $this->formNumeroTransaccion : null,
-            "comprobante_url" => $this->formComprobanteUrl ?: null,
-            "comprobante_nombre" => $this->formComprobanteNombre ?: ($this->formMetodoPago === "transferencia" ? "Comprobante_Transferencia.jpg" : null),
-            "efectivo_quien_recibe" => $this->formMetodoPago === "efectivo" ? $this->formQuienRecibe : null,
-            "efectivo_quien_entrega" => $this->formMetodoPago === "efectivo" ? $this->formQuienEntrega : null,
+            "metodo_pago" => $metodoPago,
+            "numero_transaccion" => $metodoPago === "transferencia" ? trim((string) ($data['numero_transaccion'] ?? '')) : null,
+            "comprobante_url" => trim((string) ($data['comprobante_url'] ?? '')) ?: null,
+            "comprobante_nombre" => trim((string) ($data['comprobante_nombre'] ?? '')) ?: ($metodoPago === "transferencia" ? "Comprobante_Transferencia.jpg" : null),
+            "efectivo_quien_recibe" => $metodoPago === "efectivo" ? trim((string) ($data['efectivo_quien_recibe'] ?? '')) : null,
+            "efectivo_quien_entrega" => $metodoPago === "efectivo" ? trim((string) ($data['efectivo_quien_entrega'] ?? '')) : null,
             "registrado_por" => Auth::user()?->name ?? "Usuario Finanzas",
-            "notas" => $this->formNotasPago,
+            "notas" => $notasPago,
         ]);
 
-        $sub->ultimo_mes_pagado = now()->format("Y-m");
+        $mesesCombinados = $this->normalizeMesesPagados(array_merge($sub->meses_pagados_list, $mesesNuevos));
+        $sub->meses_pagados = $mesesCombinados;
+        $sub->ultimo_mes_pagado = $this->resolveUltimoMesPagadoFromList($mesesCombinados) ?? now()->format("Y-m");
         $sub->estado_cobro = "cobrado";
         $sub->tiene_deuda = false;
         $sub->meses_deuda_count = 0;
         $sub->meses_deuda_detalle = json_encode([]);
         $sub->deuda_acumulada = 0.00;
+        if ($notasPago !== '' && empty($sub->notas)) {
+            $sub->notas = $notasPago;
+        }
         $sub->save();
 
-        $this->modalPagoOpen = false;
+        $this->broadcastUpdatedPayload();
 
         Notification::make()
             ->title("Pago registrado con éxito")
-            ->body("Se acreditó {$montoPagado} {$sub->moneda} a {$sub->cliente_nombre}. Recibo: {$codigoPago}")
+            ->body("Se acreditó {$montoPagado} {$sub->moneda} a {$sub->cliente_con_ubicacion}. Recibo: {$codigoPago}")
             ->success()
             ->send();
     }
 
-    /**
-     * Crear una nueva suscripción
-     */
-    public function crearSuscripcion(): void
+    public function guardarPago(): void
     {
-        if (empty($this->newSubClienteNombre)) {
+        $this->guardarPagoPayload([
+            'suscripcion_id' => $this->selectedSuscripcionId,
+            'monto_pagado' => $this->formMontoPagado,
+            'fecha_pago' => $this->formFechaPago,
+            'metodo_pago' => $this->formMetodoPago,
+            'numero_transaccion' => $this->formNumeroTransaccion,
+            'comprobante_url' => $this->formComprobanteUrl,
+            'comprobante_nombre' => $this->formComprobanteNombre,
+            'efectivo_quien_recibe' => $this->formQuienRecibe,
+            'efectivo_quien_entrega' => $this->formQuienEntrega,
+            'notas' => $this->formNotasPago,
+        ]);
+        $this->modalPagoOpen = false;
+    }
+
+    /**
+     * Crear nueva suscripción vía Payload directo desde Alpine (incluye locación y meses reales pagados + justificación)
+     */
+    public function crearSuscripcionPayload(array $data): void
+    {
+        $clienteNombre = trim((string) ($data['cliente_nombre'] ?? ''));
+        if ($clienteNombre === '') {
             Notification::make()->title("El nombre del cliente es obligatorio")->danger()->send();
             return;
+        }
+
+        $clienteId = !empty($data['cliente_id']) ? (int) $data['cliente_id'] : null;
+        $ubicacionId = !empty($data['cliente_ubicacion_id']) ? (int) $data['cliente_ubicacion_id'] : null;
+        $ubicacionNombre = trim((string) ($data['ubicacion_nombre'] ?? ''));
+        $ubicacionTipo = trim((string) ($data['ubicacion_tipo'] ?? ''));
+
+        if ($ubicacionId && ($ubicacionNombre === '' || !$ubicacionTipo)) {
+            $ubModel = ClienteUbicacion::find($ubicacionId);
+            if ($ubModel) {
+                if ($ubicacionNombre === '') {
+                    $ubicacionNombre = (string) $ubModel->nombre;
+                }
+                if ($ubicacionTipo === '') {
+                    $ubicacionTipo = (string) $ubModel->tipo;
+                }
+                if (!$clienteId) {
+                    $clienteId = (int) $ubModel->cliente_id;
+                }
+            }
         }
 
         $nextNum = ((int) (SuscripcionGestionRemota::max('id') ?? 0)) + 1;
@@ -768,68 +1159,147 @@ class FacturacionGestionRemotaPage extends Page
             $codigo = "SUB-" . str_pad((string) $nextNum, 3, "0", STR_PAD_LEFT);
         }
 
-        $periodicidad = in_array($this->newSubPeriodicidad, ['mensual', 'trimestral', 'personalizado'], true)
-            ? $this->newSubPeriodicidad
+        $periodicidad = in_array($data['periodicidad_pago'] ?? 'mensual', ['mensual', 'trimestral', 'personalizado'], true)
+            ? $data['periodicidad_pago']
             : 'mensual';
         $mesesPeriodo = match ($periodicidad) {
             'trimestral' => 3,
-            'personalizado' => max(1, intval($this->newSubMesesPeriodo)),
+            'personalizado' => max(1, intval($data['meses_periodo'] ?? 1)),
             default => 1,
         };
+        $moneda = in_array(strtoupper((string) ($data['moneda'] ?? 'CUP')), ['CUP', 'USD'], true)
+            ? strtoupper((string) $data['moneda'])
+            : 'CUP';
+        $montoMensual = max(0, (float) ($data['monto_mensual'] ?? 0));
 
-        SuscripcionGestionRemota::create([
+        $mesesPagados = $this->normalizeMesesPagados($data['meses_pagados'] ?? []);
+        $ultimoMesPagado = $this->resolveUltimoMesPagadoFromList($mesesPagados);
+        $notasJustificacion = trim((string) ($data['notas'] ?? ''));
+
+        $deudaAcumulada = max(0, (float) ($data['deuda_acumulada'] ?? 0));
+        $mesesDeudaCount = max(0, (int) ($data['meses_deuda_count'] ?? 0));
+        $tieneDeuda = $deudaAcumulada > 0 || $mesesDeudaCount > 0;
+
+        $estadoInput = (string) ($data['estado_cobro'] ?? 'pendiente');
+        if ($tieneDeuda || $estadoInput === 'vencido') {
+            $estadoCobro = 'vencido';
+            $tieneDeuda = true;
+        } elseif ($estadoInput === 'cobrado') {
+            $estadoCobro = 'cobrado';
+        } else {
+            $estadoCobro = 'pendiente';
+        }
+
+        $sub = SuscripcionGestionRemota::create([
             "codigo" => $codigo,
-            "cliente_nombre" => $this->newSubClienteNombre,
-            "cliente_telefono" => $this->newSubClienteTelefono,
+            "cliente_id" => $clienteId,
+            "cliente_ubicacion_id" => $ubicacionId,
+            "cliente_nombre" => $clienteNombre,
+            "ubicacion_nombre" => $ubicacionNombre !== '' ? $ubicacionNombre : null,
+            "ubicacion_tipo" => $ubicacionTipo !== '' ? $ubicacionTipo : null,
+            "cliente_telefono" => trim((string) ($data['cliente_telefono'] ?? '')),
             "servicio_tipo" => "Gestion_Remota",
-            "tipo_solucion" => $this->newSubSolucion ?: "Router 4G LTE",
-            "sim_numero" => $this->newSubSim,
-            "moneda" => $this->newSubMoneda,
-            "monto_mensual" => max(0, (float) $this->newSubMonto),
+            "tipo_solucion" => trim((string) ($data['tipo_solucion'] ?? '')) ?: "Router 4G LTE",
+            "sim_numero" => trim((string) ($data['sim_numero'] ?? '')),
+            "moneda" => $moneda,
+            "monto_mensual" => $montoMensual,
             "periodicidad_pago" => $periodicidad,
             "meses_periodo" => $mesesPeriodo,
             "dia_pago_limite" => 15,
             "mes_adelantado" => true,
-            "tiene_deuda" => false,
-            "meses_deuda_count" => 0,
+            "tiene_deuda" => $tieneDeuda,
+            "meses_deuda_count" => $mesesDeudaCount,
             "meses_deuda_detalle" => json_encode([]),
-            "deuda_acumulada" => 0.00,
-            "ultimo_mes_pagado" => now()->format("Y-m"),
-            "estado_cobro" => "pendiente",
+            "deuda_acumulada" => $deudaAcumulada,
+            "ultimo_mes_pagado" => $ultimoMesPagado,
+            "meses_pagados" => $mesesPagados,
+            "estado_cobro" => $estadoCobro,
             "activo" => true,
-            "notas" => $this->newSubNotas,
+            "notas" => $notasJustificacion,
+        ]);
+
+        // Si al crear la suscripción ya pagó meses reales y tiene tarifa/monto > 0, reflejar el cobro inicial en Pagos
+        $montoInicialPagado = isset($data['monto_pagado_inicial']) && $data['monto_pagado_inicial'] !== ''
+            ? max(0, (float) $data['monto_pagado_inicial'])
+            : round($montoMensual * max(1, count($mesesPagados) ?: $mesesPeriodo), 2);
+
+        if ($estadoCobro === 'cobrado' && (!empty($mesesPagados) || $montoInicialPagado > 0)) {
+            $nextPagoNum = ((int) (PagoGestionRemota::max('id') ?? 0)) + 1;
+            $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
+            while (PagoGestionRemota::where('codigo_pago', $codigoPago)->exists()) {
+                $nextPagoNum++;
+                $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
+            }
+
+            $metodoInicial = in_array($data['metodo_pago_inicial'] ?? 'transferencia', ['transferencia', 'efectivo'], true)
+                ? $data['metodo_pago_inicial']
+                : 'transferencia';
+
+            PagoGestionRemota::create([
+                "codigo_pago" => $codigoPago,
+                "suscripcion_id" => $sub->id,
+                "cliente_nombre" => $sub->cliente_nombre,
+                "ubicacion_nombre" => $sub->ubicacion_mostrable,
+                "mes_servicio" => !empty($mesesPagados) ? implode(', ', $mesesPagados) : now()->translatedFormat('F Y'),
+                "fecha_pago" => trim((string) ($data['fecha_pago_inicial'] ?? '')) ?: now()->format('Y-m-d'),
+                "moneda" => $moneda,
+                "monto_esperado" => $montoInicialPagado,
+                "monto_pagado" => $montoInicialPagado,
+                "metodo_pago" => $metodoInicial,
+                "numero_transaccion" => trim((string) ($data['referencia_pago_inicial'] ?? '')) ?: null,
+                "registrado_por" => Auth::user()?->name ?? "Usuario Finanzas",
+                "notas" => $notasJustificacion !== '' ? $notasJustificacion : 'Meses pagados registrados al crear la suscripción.',
+            ]);
+        }
+
+        $this->broadcastUpdatedPayload();
+
+        Notification::make()
+            ->title("Suscripción creada")
+            ->body("{$codigo} · {$sub->cliente_con_ubicacion}")
+            ->success()
+            ->send();
+    }
+
+    public function crearSuscripcion(): void
+    {
+        $this->crearSuscripcionPayload([
+            'cliente_nombre' => $this->newSubClienteNombre,
+            'ubicacion_nombre' => $this->newSubUbicacionNombre,
+            'cliente_telefono' => $this->newSubClienteTelefono,
+            'tipo_solucion' => $this->newSubSolucion,
+            'sim_numero' => $this->newSubSim,
+            'moneda' => $this->newSubMoneda,
+            'monto_mensual' => $this->newSubMonto,
+            'periodicidad_pago' => $this->newSubPeriodicidad,
+            'meses_periodo' => $this->newSubMesesPeriodo,
+            'notas' => $this->newSubNotas,
         ]);
 
         $this->modalNuevaSubOpen = false;
         $this->newSubClienteNombre = "";
+        $this->newSubUbicacionNombre = "";
         $this->newSubClienteTelefono = "";
         $this->newSubSim = "";
         $this->newSubPeriodicidad = "mensual";
         $this->newSubMesesPeriodo = 1;
         $this->newSubNotas = "";
-
-        Notification::make()
-            ->title("Suscripción creada")
-            ->body("Código: {$codigo}")
-            ->success()
-            ->send();
     }
 
-    /**
-     * Alias para guardar nueva suscripción desde modal
-     */
     public function guardarNuevaSub(): void
     {
         $this->crearSuscripcion();
     }
 
     /**
-     * Ver comprobante
+     * Ver comprobante (respaldo Livewire)
      */
     public function verComprobante(int $pagoId): void
     {
         $pago = PagoGestionRemota::with("suscripcion")->find($pagoId);
-        if (!$pago) return;
+        if (!$pago) {
+            return;
+        }
 
         $this->comprobanteActual = [
             "codigo" => $pago->codigo_pago,
@@ -853,35 +1323,41 @@ class FacturacionGestionRemotaPage extends Page
     }
 
     /**
-     * Ver y emitir recibo oficial
+     * Ver y emitir recibo oficial (respaldo Livewire)
      */
     public function verRecibo(int $suscripcionId): void
     {
-        $sub = SuscripcionGestionRemota::with("pagos")->find($suscripcionId);
-        if (!$sub) return;
+        $sub = SuscripcionGestionRemota::with(["pagos", "ubicacion", "servicio.ubicacion"])->find($suscripcionId);
+        if (!$sub) {
+            return;
+        }
 
         $ultimoPago = $sub->pagos()->latest()->first();
         $folio = $ultimoPago ? $ultimoPago->codigo_pago : "REC-" . $sub->codigo;
         $fecha = $ultimoPago && $ultimoPago->fecha_pago ? $ultimoPago->fecha_pago->format("d/m/Y") : now()->format("d/m/Y");
-        $mesNombre = $ultimoPago?->mes_servicio ?: now()->translatedFormat('F Y');
+        $mesesLabel = !empty($sub->meses_pagados_list)
+            ? implode(', ', $sub->meses_pagados_list)
+            : ($ultimoPago?->mes_servicio ?: now()->translatedFormat('F Y'));
         $montoPagado = $ultimoPago ? (float) $ultimoPago->monto_pagado : $sub->monto_a_cobrar;
         $metodo = $ultimoPago ? ucfirst($ultimoPago->metodo_pago) : "Pendiente";
 
         $this->reciboActual = [
+            "sub_id" => $sub->id,
             "folio" => $folio,
             "codigo_pago" => $folio,
             "fecha" => $fecha,
             "fecha_pago" => $fecha,
-            "cliente" => $sub->cliente_nombre,
-            "cliente_nombre" => $sub->cliente_nombre,
+            "cliente" => $sub->cliente_con_ubicacion,
+            "cliente_nombre" => $sub->cliente_con_ubicacion,
+            "ubicacion_nombre" => $sub->ubicacion_mostrable ?? '',
             "telefono" => $sub->cliente_telefono ?: "No especificado",
             "cliente_telefono" => $sub->cliente_telefono ?: "",
             "servicio" => "Gestión Remota (" . $sub->periodicidad_label . ")",
             "servicio_nombre" => "Gestión Remota (" . $sub->periodicidad_label . ")",
             "solucion" => $sub->tipo_solucion,
             "sim" => $sub->sim_numero ?: "SIM Principal",
-            "mes" => $mesNombre,
-            "mes_nombre" => $mesNombre,
+            "mes" => $mesesLabel,
+            "mes_nombre" => $mesesLabel,
             "periodicidad" => $sub->periodicidad_label,
             "mensualidad" => number_format((float) $sub->monto_mensual, 2) . " " . $sub->moneda,
             "monto_periodo" => number_format($sub->monto_periodo, 2) . " " . $sub->moneda,
@@ -894,6 +1370,7 @@ class FacturacionGestionRemotaPage extends Page
             "metodo_pago" => $metodo,
             "transaccion" => $ultimoPago?->numero_transaccion ?: "N/A",
             "receptor" => $ultimoPago?->efectivo_quien_recibe ?: (Auth::user()?->name ?? "Admin Finanzas"),
+            "notas" => $ultimoPago?->notas ?: ($sub->notas ?? ''),
         ];
 
         $this->modalReciboOpen = true;
@@ -904,7 +1381,7 @@ class FacturacionGestionRemotaPage extends Page
      */
     public function enviarWhatsAppChatwoot(int $suscripcionId): void
     {
-        $sub = SuscripcionGestionRemota::find($suscripcionId);
+        $sub = SuscripcionGestionRemota::with(['ubicacion', 'servicio.ubicacion'])->find($suscripcionId);
         if (!$sub) {
             Notification::make()->title('Suscripción no encontrada')->danger()->send();
             return;
@@ -913,24 +1390,26 @@ class FacturacionGestionRemotaPage extends Page
         if (empty($sub->cliente_telefono)) {
             Notification::make()
                 ->title('Teléfono no registrado')
-                ->body("El cliente {$sub->cliente_nombre} no tiene un número telefónico asignado.")
+                ->body("{$sub->cliente_con_ubicacion} no tiene un número telefónico asignado.")
                 ->warning()
                 ->send();
             return;
         }
 
+        $nombreDisplay = $sub->cliente_con_ubicacion;
         $monto = number_format($sub->monto_a_cobrar, 2);
         $cicloTxt = strtolower($sub->periodicidad_label);
-        $mensaje = "Hola {$sub->cliente_nombre}, le contactamos de DataPlus (Asistencia Técnica) para recordarle el pago {$cicloTxt} de su servicio de Gestión Remota por un total de \${$monto} {$sub->moneda}. Recuerde enviar el comprobante de su transferencia a este mismo chat para procesarlo de inmediato. ¡Muchas gracias!";
+        $locInfo = $sub->ubicacion_mostrable ? " (Locación/Negocio: {$sub->ubicacion_mostrable})" : "";
+        $mensaje = "Hola {$sub->cliente_nombre}, le contactamos de DataPlus (Asistencia Técnica) para recordarle el pago {$cicloTxt} de su servicio de Gestión Remota{$locInfo} por un total de \${$monto} {$sub->moneda}. Recuerde enviar el comprobante de su transferencia a este mismo chat para procesarlo de inmediato. ¡Muchas gracias!";
 
         /** @var ChatwootService $chatwoot */
         $chatwoot = app(ChatwootService::class);
-        $resultado = $chatwoot->enviarMensaje($sub->cliente_nombre, $sub->cliente_telefono, $mensaje);
+        $resultado = $chatwoot->enviarMensaje($nombreDisplay, $sub->cliente_telefono, $mensaje);
 
         if ($resultado['success']) {
             Notification::make()
                 ->title('Mensaje enviado por WhatsApp (Chatwoot)')
-                ->body("Enviado con éxito a {$sub->cliente_nombre} ({$sub->cliente_telefono}) desde la cuenta oficial de Asistencia Técnica.")
+                ->body("Enviado con éxito a {$nombreDisplay} ({$sub->cliente_telefono}) desde Asistencia Técnica.")
                 ->success()
                 ->send();
         } else {
@@ -947,7 +1426,7 @@ class FacturacionGestionRemotaPage extends Page
      */
     public function enviarWhatsAppDeudorChatwoot(int $suscripcionId): void
     {
-        $sub = SuscripcionGestionRemota::find($suscripcionId);
+        $sub = SuscripcionGestionRemota::with(['ubicacion', 'servicio.ubicacion'])->find($suscripcionId);
         if (!$sub) {
             Notification::make()->title('Cliente no encontrado')->danger()->send();
             return;
@@ -956,24 +1435,26 @@ class FacturacionGestionRemotaPage extends Page
         if (empty($sub->cliente_telefono)) {
             Notification::make()
                 ->title('Teléfono no registrado')
-                ->body("El cliente {$sub->cliente_nombre} no tiene un número de WhatsApp registrado.")
+                ->body("{$sub->cliente_con_ubicacion} no tiene un número de WhatsApp registrado.")
                 ->warning()
                 ->send();
             return;
         }
 
+        $nombreDisplay = $sub->cliente_con_ubicacion;
         $meses = $sub->meses_deuda_count ?: 1;
         $monto = number_format($sub->monto_a_cobrar, 2);
-        $mensaje = "Hola {$sub->cliente_nombre}, le contactamos del equipo de DataPlus (Asistencia Técnica). Le informamos que presenta {$meses} meses pendientes de pago correspondientes a su servicio de Gestión Remota ({$sub->periodicidad_label}), acumulando un total de \${$monto} {$sub->moneda}. Le solicitamos realizar la liquidación o reportar su comprobante a este chat a la brevedad. Quedamos a su disposición para cualquier aclaración.";
+        $locInfo = $sub->ubicacion_mostrable ? " en {$sub->ubicacion_mostrable}" : "";
+        $mensaje = "Hola {$sub->cliente_nombre}, le contactamos del equipo de DataPlus (Asistencia Técnica). Le informamos que presenta {$meses} meses pendientes de pago correspondientes a su servicio de Gestión Remota{$locInfo} ({$sub->periodicidad_label}), acumulando un total de \${$monto} {$sub->moneda}. Le solicitamos realizar la liquidación o reportar su comprobante a este chat a la brevedad. Quedamos a su disposición para cualquier aclaración.";
 
         /** @var ChatwootService $chatwoot */
         $chatwoot = app(ChatwootService::class);
-        $resultado = $chatwoot->enviarMensaje($sub->cliente_nombre, $sub->cliente_telefono, $mensaje);
+        $resultado = $chatwoot->enviarMensaje($nombreDisplay, $sub->cliente_telefono, $mensaje);
 
         if ($resultado['success']) {
             Notification::make()
                 ->title('Notificación enviada vía Chatwoot')
-                ->body("Recordatorio formal de cobro enviado a {$sub->cliente_nombre} ({$sub->cliente_telefono}).")
+                ->body("Recordatorio formal de cobro enviado a {$nombreDisplay} ({$sub->cliente_telefono}).")
                 ->success()
                 ->send();
         } else {
@@ -986,16 +1467,46 @@ class FacturacionGestionRemotaPage extends Page
     }
 
     /**
-     * Enviar recibo emitido por WhatsApp a través de Chatwoot
+     * Enviar recibo emitido por WhatsApp a través de Chatwoot (soporta envío directo por ID desde Alpine 0ms)
      */
-    public function enviarReciboChatwoot(): void
+    public function enviarReciboChatwoot(?int $suscripcionId = null): void
     {
-        if (!$this->reciboActual) {
+        $recibo = $this->reciboActual;
+
+        if ($suscripcionId) {
+            $sub = SuscripcionGestionRemota::with(['pagos', 'ubicacion', 'servicio.ubicacion'])->find($suscripcionId);
+            if ($sub) {
+                $ultimoPago = $sub->pagos()->latest()->first();
+                $folio = $ultimoPago ? $ultimoPago->codigo_pago : "REC-" . $sub->codigo;
+                $fecha = $ultimoPago && $ultimoPago->fecha_pago ? $ultimoPago->fecha_pago->format("d/m/Y") : now()->format("d/m/Y");
+                $mesesLabel = !empty($sub->meses_pagados_list)
+                    ? implode(', ', $sub->meses_pagados_list)
+                    : ($ultimoPago?->mes_servicio ?: now()->translatedFormat('F Y'));
+                $montoPagado = $ultimoPago ? (float) $ultimoPago->monto_pagado : $sub->monto_a_cobrar;
+                $metodo = $ultimoPago ? ucfirst($ultimoPago->metodo_pago) : "Pendiente";
+
+                $recibo = [
+                    'folio' => $folio,
+                    'fecha' => $fecha,
+                    'cliente' => $sub->cliente_con_ubicacion,
+                    'telefono' => $sub->cliente_telefono ?: '',
+                    'servicio' => "Gestión Remota (" . $sub->periodicidad_label . ")",
+                    'solucion' => $sub->tipo_solucion,
+                    'mes_nombre' => $mesesLabel,
+                    'total' => number_format($montoPagado, 2) . " " . $sub->moneda,
+                    'metodo' => $metodo,
+                    'transaccion' => $ultimoPago?->numero_transaccion ?: "N/A",
+                    'receptor' => $ultimoPago?->efectivo_quien_recibe ?: (Auth::user()?->name ?? "Admin Finanzas"),
+                ];
+            }
+        }
+
+        if (!$recibo) {
             return;
         }
 
-        $cliente = $this->reciboActual['cliente'];
-        $telefono = $this->reciboActual['telefono'];
+        $cliente = $recibo['cliente'];
+        $telefono = $recibo['telefono'];
 
         if (empty($telefono) || $telefono === 'No especificado') {
             Notification::make()
@@ -1006,13 +1517,14 @@ class FacturacionGestionRemotaPage extends Page
             return;
         }
 
+        $mesInfo = !empty($recibo['mes_nombre']) ? "\n🗓 Mes(es) liquidado(s): {$recibo['mes_nombre']}" : "";
         $mensaje = "Estimado(a) {$cliente}, le compartimos el comprobante oficial de su pago en DataPlus:\n\n" .
-            "🧾 Folio: {$this->reciboActual['folio']}\n" .
-            "📅 Fecha: {$this->reciboActual['fecha']}\n" .
-            "🔧 Servicio: {$this->reciboActual['servicio']} ({$this->reciboActual['solucion']})\n" .
-            "💰 Monto Total: {$this->reciboActual['total']}\n" .
-            "💳 Método: {$this->reciboActual['metodo']} (Ref: {$this->reciboActual['transaccion']})\n" .
-            "👤 Recibido por: {$this->reciboActual['receptor']}\n\n" .
+            "🧾 Folio: {$recibo['folio']}\n" .
+            "📅 Fecha: {$recibo['fecha']}\n" .
+            "🔧 Servicio: {$recibo['servicio']} ({$recibo['solucion']})" . $mesInfo . "\n" .
+            "💰 Monto Total: {$recibo['total']}\n" .
+            "💳 Método: {$recibo['metodo']} (Ref: {$recibo['transaccion']})\n" .
+            "👤 Recibido por: {$recibo['receptor']}\n\n" .
             "¡Agradecemos su confianza en nuestros servicios!";
 
         /** @var ChatwootService $chatwoot */

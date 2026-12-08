@@ -105,6 +105,7 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
 
   // Formulario de Nueva Suscripción
   const [subClienteId, setSubClienteId] = useState<string>('');
+  const [subUbicacionNombre, setSubUbicacionNombre] = useState<string>('');
   const [subNombreServicio, setSubNombreServicio] = useState<string>('Gestión Remota Router 4G & Monitoreo');
   const [subTipoSolucion, setSubTipoSolucion] = useState<string>('Router 4G Huawei B310');
   const [subSimNumero, setSubSimNumero] = useState<string>('5352849102');
@@ -112,6 +113,7 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
   const [subTarifa, setSubTarifa] = useState<number>(3500);
   const [subPeriodicidad, setSubPeriodicidad] = useState<PeriodicidadPagoServicio>('mensual');
   const [subMesesPeriodo, setSubMesesPeriodo] = useState<number>(1);
+  const [subMesesPagados, setSubMesesPagados] = useState<string[]>([]);
   const [subNotas, setSubNotas] = useState<string>('');
 
   // Filtro temporal para el reporte gráfico
@@ -235,6 +237,7 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
             cliente_id: srv.cliente_id,
             servicio_id: srv.id,
             cliente_nombre: clienteNombre,
+            ubicacion_nombre: srv.ubicacion_nombre || undefined,
             cliente_telefono: clienteTel,
             nombre_servicio: 'Gestión Remota 4G',
             tipo_solucion: solucion,
@@ -261,6 +264,7 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
           onUpdateSuscripcion({
             ...subExistente,
             servicio_id: srv.id,
+            ubicacion_nombre: srv.ubicacion_nombre || subExistente.ubicacion_nombre,
             sim_numero: sim || subExistente.sim_numero,
             moneda,
             tarifa_mensual: newTarifa,
@@ -487,6 +491,7 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
     onAddSuscripcion({
       cliente_id: cli.id,
       cliente_nombre: cli.nombre,
+      ubicacion_nombre: subUbicacionNombre.trim() || undefined,
       cliente_telefono: cli.telefono,
       nombre_servicio: subNombreServicio,
       tipo_solucion: subTipoSolucion,
@@ -499,14 +504,18 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
       deuda_acumulada: 0,
       meses_deuda_count: 0,
       meses_deuda_detalle: [],
+      meses_pagados: subMesesPagados,
       tiene_deuda: false,
       monto_a_cobrar: subTarifa * mesesPeriodo,
-      estado_cobro_mes_actual: 'Pendiente',
+      estado_cobro_mes_actual: subMesesPagados.length > 0 ? 'Al_Dia' : 'Pendiente',
       activo: true,
       fecha_inicio: new Date().toISOString().split('T')[0],
       notas: subNotas
     });
 
+    setSubMesesPagados([]);
+    setSubUbicacionNombre('');
+    setSubNotas('');
     setIsSubModalOpen(false);
   };
 
@@ -567,6 +576,7 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
     return baseSubs.filter(s => {
       const matchSearch = 
         s.cliente_nombre.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (s.ubicacion_nombre && s.ubicacion_nombre.toLowerCase().includes(searchTerm.toLowerCase())) ||
         s.codigo.toLowerCase().includes(searchTerm.toLowerCase()) ||
         (s.sim_numero && s.sim_numero.includes(searchTerm)) ||
         (s.cliente_telefono && s.cliente_telefono.includes(searchTerm));
@@ -952,7 +962,7 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
                 <thead className="bg-slate-950/80 text-[11px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-800">
                   <tr>
                     <th className="py-3.5 px-4">Código</th>
-                    <th className="py-3.5 px-4">Cliente / Contacto</th>
+                    <th className="py-3.5 px-4">Cliente / Negocio · Locación</th>
                     <th className="py-3.5 px-4">Solución / SIM</th>
                     <th className="py-3.5 px-4">Mensualidad</th>
                     <th className="py-3.5 px-4">Deuda Anterior</th>
@@ -983,7 +993,10 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
 
                           {/* Cliente / Contacto */}
                           <td className="py-3.5 px-4">
-                            <span className="font-semibold text-white block">{sub.cliente_nombre}</span>
+                            <span className="font-semibold text-white block">{sub.ubicacion_nombre || sub.cliente_nombre}</span>
+                            {sub.ubicacion_nombre && sub.ubicacion_nombre.toLowerCase() !== sub.cliente_nombre.toLowerCase() && (
+                              <span className="text-[11px] text-slate-400 block">Titular: {sub.cliente_nombre}</span>
+                            )}
                             {sub.cliente_telefono && (
                               <span className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5 font-mono">
                                 <Phone className="h-3 w-3 text-teal-400" />
@@ -998,6 +1011,11 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
                             <span className="text-[11px] text-sky-400 font-mono mt-0.5 block">
                               SIM: {sub.sim_numero || 'Sin asignar'}
                             </span>
+                            {sub.meses_pagados && sub.meses_pagados.length > 0 && (
+                              <span className="text-[10px] text-emerald-400 block mt-0.5">
+                                Pagado: {sub.meses_pagados.join(', ')}
+                              </span>
+                            )}
                           </td>
 
                           {/* Mensualidad / Ciclo */}
@@ -1652,6 +1670,17 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
               </div>
 
               <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">Negocio / Residencia (Locación)</label>
+                <input
+                  type="text"
+                  value={subUbicacionNombre}
+                  onChange={(e) => setSubUbicacionNombre(e.target.value)}
+                  placeholder="Ej. Don JulioRest, Casa Guanabacoa"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
                 <label className="block text-[11px] font-medium text-slate-400 mb-1">Nombre del Servicio *</label>
                 <input
                   type="text"
@@ -1739,6 +1768,49 @@ export const FacturacionServiciosView: React.FC<FacturacionServiciosViewProps> =
                     />
                   </div>
                 )}
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+                <label className="block text-[11px] font-semibold text-emerald-400">
+                  Mes(es) Realmente Pagados (2026)
+                </label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'].map((m) => {
+                    const label = `${m} 2026`;
+                    const active = subMesesPagados.includes(label);
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() =>
+                          setSubMesesPagados((prev) =>
+                            prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label]
+                          )
+                        }
+                        className={`px-2 py-1 rounded text-[11px] font-bold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-sky-500'
+                        }`}
+                      >
+                        {m.slice(0, 3)} 26
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                  Observaciones / Justificación de los Meses Pagados
+                </label>
+                <textarea
+                  rows={2}
+                  value={subNotas}
+                  onChange={(e) => setSubNotas(e.target.value)}
+                  placeholder="Justifique los meses pagados o acuerdo comercial..."
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+                />
               </div>
 
               <div className="flex justify-end gap-2 pt-4 border-t border-slate-800">

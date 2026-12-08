@@ -16,6 +16,7 @@ class PagoGestionRemota extends Model
         "codigo_pago",
         "suscripcion_id",
         "cliente_nombre",
+        "ubicacion_nombre",
         "mes_servicio",
         "fecha_pago",
         "moneda",

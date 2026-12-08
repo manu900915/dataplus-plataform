@@ -158,34 +158,46 @@ class Servicio extends Model
     public function sincronizarFacturacion(bool $forceUpdateTarifa = false): void
     {
         try {
-            $cliente = $this->ubicacion?->cliente;
-            if (!$cliente && $this->cliente_ubicacion_id) {
-                $ub = ClienteUbicacion::find($this->cliente_ubicacion_id);
-                $cliente = $ub ? Cliente::find($ub->cliente_id) : null;
-            }
+            $ubicacion = $this->ubicacion ?: ($this->cliente_ubicacion_id ? ClienteUbicacion::find($this->cliente_ubicacion_id) : null);
+            $cliente = $ubicacion?->cliente ?: ($ubicacion ? Cliente::find($ubicacion->cliente_id) : null);
 
             if (!$cliente) {
                 return;
             }
 
             $nombre = trim($cliente->nombre ?: ($cliente->nombre_comercial ?: ('Cliente #' . $cliente->id)));
+            $ubicacionNombre = trim((string) ($ubicacion?->nombre ?? ''));
+            $ubicacionTipo = $ubicacion?->tipo ?: null;
 
             // 1. Buscar primero suscripción vinculada directamente a este servicio
             $sub = SuscripcionGestionRemota::where('servicio_id', $this->id)->first();
 
-            // 2. Si no existe, buscar suscripción legado del mismo cliente sin servicio asignado
+            // 2. Si no existe, buscar suscripción legado del mismo cliente + ubicación (sin servicio asignado)
             if (!$sub) {
                 $sub = SuscripcionGestionRemota::whereNull('servicio_id')
-                    ->where(function ($q) use ($cliente, $nombre) {
-                        $q->where('cliente_id', $cliente->id)
-                          ->orWhereRaw('LOWER(TRIM(cliente_nombre)) = ?', [strtolower($nombre)]);
+                    ->where(function ($q) use ($cliente, $nombre, $ubicacion) {
+                        if ($ubicacion) {
+                            $q->where('cliente_ubicacion_id', $ubicacion->id)
+                              ->orWhere(function ($q2) use ($cliente, $nombre) {
+                                  $q2->whereNull('cliente_ubicacion_id')
+                                     ->where(function ($q3) use ($cliente, $nombre) {
+                                         $q3->where('cliente_id', $cliente->id)
+                                            ->orWhereRaw('LOWER(TRIM(cliente_nombre)) = ?', [strtolower($nombre)]);
+                                     });
+                              });
+                        } else {
+                            $q->where('cliente_id', $cliente->id)
+                              ->orWhereRaw('LOWER(TRIM(cliente_nombre)) = ?', [strtolower($nombre)]);
+                        }
                     })
                     ->first();
             }
 
             $solucion = trim($this->gr_tipo_solucion ?: ($this->gr_marca_modelo ?: 'Router 4G LTE'));
             $sim = trim($this->gr_sim_numero ?: '');
-            $tel = trim($cliente->telefono ?: ($cliente->contactos()->first()?->telefono ?? ''));
+            $telUbicacion = trim((string) ($ubicacion?->contacto_telefono ?? ''));
+            $telCliente = trim((string) ($cliente->telefono ?: ($cliente->contactos()->first()?->telefono ?? '')));
+            $tel = $telUbicacion !== '' ? $telUbicacion : $telCliente;
             $moneda = in_array(strtoupper((string) ($this->gr_mensualidad_moneda ?: 'CUP')), ['CUP', 'USD'], true)
                 ? strtoupper((string) $this->gr_mensualidad_moneda)
                 : 'CUP';
@@ -205,8 +217,11 @@ class Servicio extends Model
                 SuscripcionGestionRemota::create([
                     'codigo' => $codigo,
                     'cliente_id' => $cliente->id,
+                    'cliente_ubicacion_id' => $ubicacion?->id,
                     'servicio_id' => $this->id,
                     'cliente_nombre' => $nombre,
+                    'ubicacion_nombre' => $ubicacionNombre !== '' ? $ubicacionNombre : null,
+                    'ubicacion_tipo' => $ubicacionTipo,
                     'cliente_telefono' => $tel,
                     'servicio_tipo' => 'Gestion_Remota',
                     'tipo_solucion' => $solucion,
@@ -222,6 +237,7 @@ class Servicio extends Model
                     'meses_deuda_detalle' => json_encode([]),
                     'deuda_acumulada' => 0.00,
                     'ultimo_mes_pagado' => null,
+                    'meses_pagados' => [],
                     'estado_cobro' => 'pendiente',
                     'activo' => $activo,
                     'notas' => 'Sincronizado automáticamente desde Servicio de Gestión Remota.',
@@ -233,6 +249,15 @@ class Servicio extends Model
                 }
                 if (!$sub->cliente_id) {
                     $cambios['cliente_id'] = $cliente->id;
+                }
+                if ($ubicacion && (int) $sub->cliente_ubicacion_id !== (int) $ubicacion->id) {
+                    $cambios['cliente_ubicacion_id'] = $ubicacion->id;
+                }
+                if ($ubicacionNombre !== '' && $sub->ubicacion_nombre !== $ubicacionNombre) {
+                    $cambios['ubicacion_nombre'] = $ubicacionNombre;
+                }
+                if ($ubicacionTipo && $sub->ubicacion_tipo !== $ubicacionTipo) {
+                    $cambios['ubicacion_tipo'] = $ubicacionTipo;
                 }
                 if (!empty($nombre) && $sub->cliente_nombre !== $nombre) {
                     $cambios['cliente_nombre'] = $nombre;

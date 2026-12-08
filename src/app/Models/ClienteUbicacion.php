@@ -37,4 +37,21 @@ class ClienteUbicacion extends Model
     {
         return $this->hasMany(Servicio::class, 'cliente_ubicacion_id');
     }
+
+    protected static function booted(): void
+    {
+        static::saved(function (ClienteUbicacion $ubicacion) {
+            if ($ubicacion->wasChanged(['nombre', 'tipo', 'contacto_telefono'])) {
+                try {
+                    $ubicacion->servicios()
+                        ->where('tipo', 'Gestion_Remota')
+                        ->each(function (Servicio $srv) {
+                            $srv->sincronizarFacturacion();
+                        });
+                } catch (\Throwable $e) {
+                    // Silencioso si la tabla aún no existe durante migraciones
+                }
+            }
+        });
+    }
 }
