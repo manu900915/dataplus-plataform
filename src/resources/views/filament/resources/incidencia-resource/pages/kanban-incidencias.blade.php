@@ -25,13 +25,24 @@
         }
         .dp-ikb-input,
         .dp-ikb-select {
-            background: #0b1220;
+            background-color: #0b1220;
             color: #e2e8f0;
             border: 1px solid rgba(148, 163, 184, 0.25);
             border-radius: 0.5rem;
             padding: 0.42rem 0.7rem;
             font-size: 0.78rem;
             outline: none;
+        }
+        .dp-ikb-select {
+            appearance: none;
+            -webkit-appearance: none;
+            -moz-appearance: none;
+            padding-right: 2.1rem;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%2394a3b8' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
+            background-position: right 0.55rem center;
+            background-repeat: no-repeat;
+            background-size: 1.15em 1.15em;
+            cursor: pointer;
         }
         .dp-ikb-input:focus,
         .dp-ikb-select:focus {
@@ -216,12 +227,20 @@
         .dp-ikb-state-select {
             width: 100%;
             margin-top: 0.25rem;
-            background: #0b1220;
+            background-color: #0b1220;
             color: #cbd5e1;
             border: 1px solid rgba(148, 163, 184, 0.25);
             border-radius: 0.4rem;
-            padding: 0.28rem 0.45rem;
+            padding: 0.28rem 1.85rem 0.28rem 0.45rem;
             font-size: 0.69rem;
+            appearance: none;
+            -webkit-appearance: none;
+            -moz-appearance: none;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3E%3Cpath stroke='%2394a3b8' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M6 8l4 4 4-4'/%3E%3C/svg%3E");
+            background-position: right 0.4rem center;
+            background-repeat: no-repeat;
+            background-size: 1.05em 1.05em;
+            cursor: pointer;
         }
         .dp-ikb-empty {
             border: 1px dashed rgba(148, 163, 184, 0.22);
