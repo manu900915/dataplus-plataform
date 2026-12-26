@@ -228,29 +228,49 @@ class OrdenesTrabajoRelationManager extends RelationManager
                     }),
             ])
             ->actions([
-                Tables\Actions\Action::make('acusar_recibo')
-                    ->label('Acusar Recibo')
-                    ->icon('heroicon-m-hand-thumb-up')
-                    ->color('info')
-                    ->visible(fn (OrdenTrabajo $record) => empty($record->acuse_recibo_at))
-                    ->action(function (OrdenTrabajo $record) {
-                        $record->update([
-                            'acuse_recibo_at'  => now(),
-                            'acuse_recibo_por' => auth()->id(),
-                            'estado_ot'        => 'acusada',
-                        ]);
-                        $this->getOwnerRecord()?->registrarDocumento(
-                            2,
-                            'acuse_recibo',
-                            "Acuse de recibo {$record->numero_ot}",
-                            'Recibida por ' . (auth()->user()?->name ?? 'Responsable') . ' el ' . now()->format('d/m/Y H:i'),
-                            null,
-                            true
-                        );
-                        Notification::make()->title('Acuse registrado')->success()->send();
-                    }),
-                Tables\Actions\EditAction::make(),
-                Tables\Actions\DeleteAction::make(),
+                Tables\Actions\ActionGroup::make([
+                    Tables\Actions\Action::make('descargar_pdf')
+                        ->label('Descargar PDF')
+                        ->icon('heroicon-m-arrow-down-tray')
+                        ->color('success')
+                        ->url(fn (OrdenTrabajo $record) => route('ordenes-trabajo.pdf', $record))
+                        ->openUrlInNewTab(),
+
+                    Tables\Actions\Action::make('imprimir_ot')
+                        ->label('Imprimir OT')
+                        ->icon('heroicon-m-printer')
+                        ->color('gray')
+                        ->url(fn (OrdenTrabajo $record) => route('ordenes-trabajo.imprimir', $record))
+                        ->openUrlInNewTab(),
+
+                    Tables\Actions\Action::make('acusar_recibo')
+                        ->label('Acusar Recibo')
+                        ->icon('heroicon-m-hand-thumb-up')
+                        ->color('info')
+                        ->visible(fn (OrdenTrabajo $record) => empty($record->acuse_recibo_at))
+                        ->action(function (OrdenTrabajo $record) {
+                            $record->update([
+                                'acuse_recibo_at'  => now(),
+                                'acuse_recibo_por' => auth()->id(),
+                                'estado_ot'        => 'acusada',
+                            ]);
+                            $this->getOwnerRecord()?->registrarDocumento(
+                                2,
+                                'acuse_recibo',
+                                "Acuse de recibo {$record->numero_ot}",
+                                'Recibida por ' . (auth()->user()?->name ?? 'Responsable') . ' el ' . now()->format('d/m/Y H:i'),
+                                null,
+                                true
+                            );
+                            Notification::make()->title('Acuse registrado')->success()->send();
+                        }),
+                    Tables\Actions\EditAction::make(),
+                    Tables\Actions\DeleteAction::make(),
+                ])
+                    ->icon('heroicon-m-ellipsis-horizontal')
+                    ->label('Acciones')
+                    ->tooltip('Acciones')
+                    ->color('gray'),
             ]);
     }
 }

@@ -30,6 +30,11 @@ class IncidenciaResource extends Resource
     protected static ?string $navigationIcon = 'heroicon-o-exclamation-circle';
     protected static ?int $navigationSort = 2;
 
+    public static function getEloquentQuery(): Builder
+    {
+        return parent::getEloquentQuery()->with(['ordenesTrabajo']);
+    }
+
     /**
      * Devuelve la lista de usuarios operativos (Técnicos, Especialistas, Supervisores y Administradores).
      */
@@ -1130,6 +1135,29 @@ class IncidenciaResource extends Resource
                             ->success()
                             ->send();
                     }),
+
+                // ─── Descarga e Impresión directa de la última OT ───
+                Tables\Actions\Action::make('descargar_ultima_ot_pdf')
+                    ->label('Descargar OT (PDF)')
+                    ->icon('heroicon-m-arrow-down-tray')
+                    ->color('success')
+                    ->visible(fn (Incidencia $record) => $record->ordenesTrabajo->isNotEmpty())
+                    ->url(function (Incidencia $record) {
+                        $ot = $record->ordenesTrabajo->sortByDesc('id')->first();
+                        return $ot ? route('ordenes-trabajo.pdf', $ot) : null;
+                    })
+                    ->openUrlInNewTab(),
+
+                Tables\Actions\Action::make('imprimir_ultima_ot')
+                    ->label('Imprimir OT')
+                    ->icon('heroicon-m-printer')
+                    ->color('gray')
+                    ->visible(fn (Incidencia $record) => $record->ordenesTrabajo->isNotEmpty())
+                    ->url(function (Incidencia $record) {
+                        $ot = $record->ordenesTrabajo->sortByDesc('id')->first();
+                        return $ot ? route('ordenes-trabajo.imprimir', $ot) : null;
+                    })
+                    ->openUrlInNewTab(),
 
                 // ─── Tramo 3: Registrar Diagnóstico I+D (y derivar OT a campo si aplica) ───
                 Tables\Actions\Action::make('diagnostico_id')

@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\OrdenTrabajoController;
 use App\Http\Controllers\PresupuestoController;
 use App\Http\Controllers\ProyectoKanbanController;
 
@@ -23,6 +24,15 @@ Route::get('/proyectos/{proyecto}/presupuesto/pdf', [PresupuestoController::clas
 
 Route::patch('/proyectos/{proyecto}/kanban', [ProyectoKanbanController::class, 'update'])
     ->name('proyectos.kanban.update');
+
+// Órdenes de Trabajo (descarga en PDF e impresión)
+Route::middleware('auth')->group(function () {
+    Route::get('/ordenes-trabajo/{ordenTrabajo}/pdf', [OrdenTrabajoController::class, 'exportarPdf'])
+        ->name('ordenes-trabajo.pdf');
+
+    Route::get('/ordenes-trabajo/{ordenTrabajo}/imprimir', [OrdenTrabajoController::class, 'imprimir'])
+        ->name('ordenes-trabajo.imprimir');
+});
 
 // Rutas de autenticación de Breeze (necesarias para el middleware)
 require __DIR__.'/auth.php';
