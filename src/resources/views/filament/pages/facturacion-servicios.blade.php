@@ -652,6 +652,28 @@
                         return MESES.map((m) => ({ short: m.slice(0, 3), label: `${m} ${y}` }));
                     },
 
+                    parseMesOrder(label) {
+                        const txt = String(label || '').trim().toLowerCase();
+                        const yearMatch = txt.match(/(20\d{2})/);
+                        const year = yearMatch ? Number(yearMatch[1]) : null;
+                        const mIdx = MESES.findIndex((m) => txt.includes(m.toLowerCase()));
+                        if (mIdx >= 0 && year !== null) {
+                            return year * 100 + (mIdx + 1);
+                        }
+                        return null;
+                    },
+
+                    sortMesesList(arr) {
+                        return [...arr].sort((a, b) => {
+                            const ordA = this.parseMesOrder(a);
+                            const ordB = this.parseMesOrder(b);
+                            if (ordA !== null && ordB !== null) return ordA - ordB;
+                            if (ordA !== null) return -1;
+                            if (ordB !== null) return 1;
+                            return 0;
+                        });
+                    },
+
                     toggleMesInArray(arr, label) {
                         const list = Array.isArray(arr) ? [...arr] : [];
                         const idx = list.indexOf(label);
@@ -660,7 +682,7 @@
                         } else {
                             list.push(label);
                         }
-                        return list;
+                        return this.sortMesesList(list);
                     },
 
                     get filteredSubs() {
@@ -1793,6 +1815,10 @@
                             <input type="text" x-model="pagoCustomMes" @keydown.enter.prevent="addPagoCustomMes()" placeholder="Otro mes / detalle..." class="dp-input-field" style="padding: 0.35rem 0.6rem; font-size: 0.75rem;" />
                             <button type="button" @click="addPagoCustomMes()" class="dp-btn-secondary" style="padding: 0.35rem 0.65rem; font-size: 0.72rem;">Agregar</button>
                         </div>
+                        <div x-show="(pagoForm.meses_pagados || []).length > 0" x-cloak style="font-size: 0.72rem; color: #34d399; font-weight: 600; margin-top: 0.45rem;">
+                            Meses seleccionados (<span x-text="(pagoForm.meses_pagados || []).length"></span>):
+                            <span style="color: #e2e8f0;" x-text="(pagoForm.meses_pagados || []).join(', ')"></span>
+                        </div>
                     </div>
 
                     <div class="dp-input-group">
@@ -2334,6 +2360,10 @@
                         <div style="display: flex; gap: 0.4rem; margin-top: 0.5rem;">
                             <input type="text" x-model="editCustomMes" @keydown.enter.prevent="addEditCustomMes()" placeholder="Agregar período personalizado..." class="dp-input-field" style="padding: 0.35rem 0.6rem; font-size: 0.74rem;" />
                             <button type="button" @click="addEditCustomMes()" class="dp-btn-secondary" style="padding: 0.35rem 0.65rem; font-size: 0.72rem;">Agregar</button>
+                        </div>
+                        <div x-show="(editForm.meses_pagados || []).length > 0" x-cloak style="font-size: 0.72rem; color: #34d399; font-weight: 600; margin-top: 0.45rem;">
+                            Meses seleccionados (<span x-text="(editForm.meses_pagados || []).length"></span>):
+                            <span style="color: #e2e8f0;" x-text="(editForm.meses_pagados || []).join(', ')"></span>
                         </div>
                     </div>
 

@@ -13,6 +13,7 @@ use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class FacturacionGestionRemotaPage extends Page
 {
@@ -212,7 +213,23 @@ class FacturacionGestionRemotaPage extends Page
                 $clean[] = $txt;
             }
         }
-        return $clean;
+
+        usort($clean, function (string $a, string $b): int {
+            $ymA = $this->parseMesLabelToYearMonth($a);
+            $ymB = $this->parseMesLabelToYearMonth($b);
+            if ($ymA !== null && $ymB !== null) {
+                return strcmp($ymA, $ymB);
+            }
+            if ($ymA !== null) {
+                return -1;
+            }
+            if ($ymB !== null) {
+                return 1;
+            }
+            return 0;
+        });
+
+        return array_values($clean);
     }
 
     /**
@@ -905,12 +922,12 @@ class FacturacionGestionRemotaPage extends Page
         }
 
         $sub->update([
-            'cliente_nombre' => $clienteNombre,
-            'ubicacion_nombre' => $ubicacionNombre !== '' ? $ubicacionNombre : null,
-            'ubicacion_tipo' => $ubicacionTipo ?: null,
-            'cliente_telefono' => trim((string) ($data['cliente_telefono'] ?? '')),
-            'tipo_solucion' => trim((string) ($data['tipo_solucion'] ?? '')) ?: 'Router 4G LTE',
-            'sim_numero' => trim((string) ($data['sim_numero'] ?? '')),
+            'cliente_nombre' => mb_substr($clienteNombre, 0, 255),
+            'ubicacion_nombre' => $ubicacionNombre !== '' ? mb_substr($ubicacionNombre, 0, 255) : null,
+            'ubicacion_tipo' => $ubicacionTipo ? mb_substr($ubicacionTipo, 0, 50) : null,
+            'cliente_telefono' => mb_substr(trim((string) ($data['cliente_telefono'] ?? '')), 0, 255),
+            'tipo_solucion' => mb_substr(trim((string) ($data['tipo_solucion'] ?? '')) ?: 'Router 4G LTE', 0, 255),
+            'sim_numero' => mb_substr(trim((string) ($data['sim_numero'] ?? '')), 0, 255),
             'moneda' => $moneda,
             'monto_mensual' => $monto,
             'periodicidad_pago' => $periodicidad,
@@ -1055,45 +1072,53 @@ class FacturacionGestionRemotaPage extends Page
             : (trim((string) ($data['mes_servicio'] ?? '')) ?: now()->translatedFormat('F Y'));
         $notasPago = trim((string) ($data['notas'] ?? ''));
 
-        $nextPagoNum = ((int) (PagoGestionRemota::max('id') ?? 0)) + 1;
-        $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
-        while (PagoGestionRemota::where('codigo_pago', $codigoPago)->exists()) {
-            $nextPagoNum++;
+        $codigoPago = DB::transaction(function () use ($sub, $montoPagado, $metodoPago, $fechaPago, $mesesNuevos, $mesServicioText, $notasPago, $data) {
+            $nextPagoNum = ((int) (PagoGestionRemota::max('id') ?? 0)) + 1;
             $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
-        }
+            while (PagoGestionRemota::where('codigo_pago', $codigoPago)->exists()) {
+                $nextPagoNum++;
+                $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
+            }
 
-        PagoGestionRemota::create([
-            "codigo_pago" => $codigoPago,
-            "suscripcion_id" => $sub->id,
-            "cliente_nombre" => $sub->cliente_nombre,
-            "ubicacion_nombre" => $sub->ubicacion_mostrable,
-            "mes_servicio" => $mesServicioText,
-            "fecha_pago" => $fechaPago,
-            "moneda" => $sub->moneda,
-            "monto_esperado" => $sub->monto_a_cobrar,
-            "monto_pagado" => $montoPagado,
-            "metodo_pago" => $metodoPago,
-            "numero_transaccion" => $metodoPago === "transferencia" ? trim((string) ($data['numero_transaccion'] ?? '')) : null,
-            "comprobante_url" => trim((string) ($data['comprobante_url'] ?? '')) ?: null,
-            "comprobante_nombre" => trim((string) ($data['comprobante_nombre'] ?? '')) ?: ($metodoPago === "transferencia" ? "Comprobante_Transferencia.jpg" : null),
-            "efectivo_quien_recibe" => $metodoPago === "efectivo" ? trim((string) ($data['efectivo_quien_recibe'] ?? '')) : null,
-            "efectivo_quien_entrega" => $metodoPago === "efectivo" ? trim((string) ($data['efectivo_quien_entrega'] ?? '')) : null,
-            "registrado_por" => Auth::user()?->name ?? "Usuario Finanzas",
-            "notas" => $notasPago,
-        ]);
+            $numTx = $metodoPago === "transferencia"
+                ? trim((string) ($data['numero_transaccion'] ?? ''))
+                : '';
 
-        $mesesCombinados = $this->normalizeMesesPagados(array_merge($sub->meses_pagados_list, $mesesNuevos));
-        $sub->meses_pagados = $mesesCombinados;
-        $sub->ultimo_mes_pagado = $this->resolveUltimoMesPagadoFromList($mesesCombinados) ?? now()->format("Y-m");
-        $sub->estado_cobro = "cobrado";
-        $sub->tiene_deuda = false;
-        $sub->meses_deuda_count = 0;
-        $sub->meses_deuda_detalle = json_encode([]);
-        $sub->deuda_acumulada = 0.00;
-        if ($notasPago !== '' && empty($sub->notas)) {
-            $sub->notas = $notasPago;
-        }
-        $sub->save();
+            PagoGestionRemota::create([
+                "codigo_pago" => $codigoPago,
+                "suscripcion_id" => $sub->id,
+                "cliente_nombre" => mb_substr((string) $sub->cliente_nombre, 0, 255),
+                "ubicacion_nombre" => $sub->ubicacion_mostrable ? mb_substr((string) $sub->ubicacion_mostrable, 0, 255) : null,
+                "mes_servicio" => $mesServicioText,
+                "fecha_pago" => $fechaPago,
+                "moneda" => $sub->moneda,
+                "monto_esperado" => $sub->monto_a_cobrar,
+                "monto_pagado" => $montoPagado,
+                "metodo_pago" => $metodoPago,
+                "numero_transaccion" => $numTx !== '' ? mb_substr($numTx, 0, 255) : null,
+                "comprobante_url" => trim((string) ($data['comprobante_url'] ?? '')) ?: null,
+                "comprobante_nombre" => mb_substr(trim((string) ($data['comprobante_nombre'] ?? '')) ?: ($metodoPago === "transferencia" ? "Comprobante_Transferencia.jpg" : ""), 0, 255) ?: null,
+                "efectivo_quien_recibe" => $metodoPago === "efectivo" ? mb_substr(trim((string) ($data['efectivo_quien_recibe'] ?? '')), 0, 255) : null,
+                "efectivo_quien_entrega" => $metodoPago === "efectivo" ? mb_substr(trim((string) ($data['efectivo_quien_entrega'] ?? '')), 0, 255) : null,
+                "registrado_por" => mb_substr((string) (Auth::user()?->name ?? "Usuario Finanzas"), 0, 255),
+                "notas" => $notasPago,
+            ]);
+
+            $mesesCombinados = $this->normalizeMesesPagados(array_merge($sub->meses_pagados_list, $mesesNuevos));
+            $sub->meses_pagados = $mesesCombinados;
+            $sub->ultimo_mes_pagado = $this->resolveUltimoMesPagadoFromList($mesesCombinados) ?? now()->format("Y-m");
+            $sub->estado_cobro = "cobrado";
+            $sub->tiene_deuda = false;
+            $sub->meses_deuda_count = 0;
+            $sub->meses_deuda_detalle = json_encode([]);
+            $sub->deuda_acumulada = 0.00;
+            if ($notasPago !== '' && empty($sub->notas)) {
+                $sub->notas = $notasPago;
+            }
+            $sub->save();
+
+            return $codigoPago;
+        });
 
         $this->broadcastUpdatedPayload();
 
@@ -1190,67 +1215,91 @@ class FacturacionGestionRemotaPage extends Page
             $estadoCobro = 'pendiente';
         }
 
-        $sub = SuscripcionGestionRemota::create([
-            "codigo" => $codigo,
-            "cliente_id" => $clienteId,
-            "cliente_ubicacion_id" => $ubicacionId,
-            "cliente_nombre" => $clienteNombre,
-            "ubicacion_nombre" => $ubicacionNombre !== '' ? $ubicacionNombre : null,
-            "ubicacion_tipo" => $ubicacionTipo !== '' ? $ubicacionTipo : null,
-            "cliente_telefono" => trim((string) ($data['cliente_telefono'] ?? '')),
-            "servicio_tipo" => "Gestion_Remota",
-            "tipo_solucion" => trim((string) ($data['tipo_solucion'] ?? '')) ?: "Router 4G LTE",
-            "sim_numero" => trim((string) ($data['sim_numero'] ?? '')),
-            "moneda" => $moneda,
-            "monto_mensual" => $montoMensual,
-            "periodicidad_pago" => $periodicidad,
-            "meses_periodo" => $mesesPeriodo,
-            "dia_pago_limite" => 15,
-            "mes_adelantado" => true,
-            "tiene_deuda" => $tieneDeuda,
-            "meses_deuda_count" => $mesesDeudaCount,
-            "meses_deuda_detalle" => json_encode([]),
-            "deuda_acumulada" => $deudaAcumulada,
-            "ultimo_mes_pagado" => $ultimoMesPagado,
-            "meses_pagados" => $mesesPagados,
-            "estado_cobro" => $estadoCobro,
-            "activo" => true,
-            "notas" => $notasJustificacion,
-        ]);
+        $sub = DB::transaction(function () use (
+            $codigo,
+            $clienteId,
+            $ubicacionId,
+            $clienteNombre,
+            $ubicacionNombre,
+            $ubicacionTipo,
+            $data,
+            $moneda,
+            $montoMensual,
+            $periodicidad,
+            $mesesPeriodo,
+            $tieneDeuda,
+            $mesesDeudaCount,
+            $deudaAcumulada,
+            $ultimoMesPagado,
+            $mesesPagados,
+            $estadoCobro,
+            $notasJustificacion
+        ) {
+            $sub = SuscripcionGestionRemota::create([
+                "codigo" => $codigo,
+                "cliente_id" => $clienteId,
+                "cliente_ubicacion_id" => $ubicacionId,
+                "cliente_nombre" => mb_substr($clienteNombre, 0, 255),
+                "ubicacion_nombre" => $ubicacionNombre !== '' ? mb_substr($ubicacionNombre, 0, 255) : null,
+                "ubicacion_tipo" => $ubicacionTipo !== '' ? mb_substr($ubicacionTipo, 0, 50) : null,
+                "cliente_telefono" => mb_substr(trim((string) ($data['cliente_telefono'] ?? '')), 0, 255),
+                "servicio_tipo" => "Gestion_Remota",
+                "tipo_solucion" => mb_substr(trim((string) ($data['tipo_solucion'] ?? '')) ?: "Router 4G LTE", 0, 255),
+                "sim_numero" => mb_substr(trim((string) ($data['sim_numero'] ?? '')), 0, 255),
+                "moneda" => $moneda,
+                "monto_mensual" => $montoMensual,
+                "periodicidad_pago" => $periodicidad,
+                "meses_periodo" => $mesesPeriodo,
+                "dia_pago_limite" => 15,
+                "mes_adelantado" => true,
+                "tiene_deuda" => $tieneDeuda,
+                "meses_deuda_count" => $mesesDeudaCount,
+                "meses_deuda_detalle" => json_encode([]),
+                "deuda_acumulada" => $deudaAcumulada,
+                "ultimo_mes_pagado" => $ultimoMesPagado,
+                "meses_pagados" => $mesesPagados,
+                "estado_cobro" => $estadoCobro,
+                "activo" => true,
+                "notas" => $notasJustificacion,
+            ]);
 
-        // Si al crear la suscripción ya pagó meses reales y tiene tarifa/monto > 0, reflejar el cobro inicial en Pagos
-        $montoInicialPagado = isset($data['monto_pagado_inicial']) && $data['monto_pagado_inicial'] !== ''
-            ? max(0, (float) $data['monto_pagado_inicial'])
-            : round($montoMensual * max(1, count($mesesPagados) ?: $mesesPeriodo), 2);
+            // Si al crear la suscripción ya pagó meses reales y tiene tarifa/monto > 0, reflejar el cobro inicial en Pagos
+            $montoInicialPagado = isset($data['monto_pagado_inicial']) && $data['monto_pagado_inicial'] !== ''
+                ? max(0, (float) $data['monto_pagado_inicial'])
+                : round($montoMensual * max(1, count($mesesPagados) ?: $mesesPeriodo), 2);
 
-        if ($estadoCobro === 'cobrado' && (!empty($mesesPagados) || $montoInicialPagado > 0)) {
-            $nextPagoNum = ((int) (PagoGestionRemota::max('id') ?? 0)) + 1;
-            $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
-            while (PagoGestionRemota::where('codigo_pago', $codigoPago)->exists()) {
-                $nextPagoNum++;
+            if ($estadoCobro === 'cobrado' && (!empty($mesesPagados) || $montoInicialPagado > 0)) {
+                $nextPagoNum = ((int) (PagoGestionRemota::max('id') ?? 0)) + 1;
                 $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
+                while (PagoGestionRemota::where('codigo_pago', $codigoPago)->exists()) {
+                    $nextPagoNum++;
+                    $codigoPago = "PAG-" . now()->format('Y') . "-" . str_pad((string) $nextPagoNum, 4, "0", STR_PAD_LEFT);
+                }
+
+                $metodoInicial = in_array($data['metodo_pago_inicial'] ?? 'transferencia', ['transferencia', 'efectivo'], true)
+                    ? $data['metodo_pago_inicial']
+                    : 'transferencia';
+                $refInicial = trim((string) ($data['referencia_pago_inicial'] ?? ''));
+
+                PagoGestionRemota::create([
+                    "codigo_pago" => $codigoPago,
+                    "suscripcion_id" => $sub->id,
+                    "cliente_nombre" => mb_substr((string) $sub->cliente_nombre, 0, 255),
+                    "ubicacion_nombre" => $sub->ubicacion_mostrable ? mb_substr((string) $sub->ubicacion_mostrable, 0, 255) : null,
+                    "mes_servicio" => !empty($mesesPagados) ? implode(', ', $mesesPagados) : now()->translatedFormat('F Y'),
+                    "fecha_pago" => trim((string) ($data['fecha_pago_inicial'] ?? '')) ?: now()->format('Y-m-d'),
+                    "moneda" => $moneda,
+                    "monto_esperado" => $montoInicialPagado,
+                    "monto_pagado" => $montoInicialPagado,
+                    "metodo_pago" => $metodoInicial,
+                    "numero_transaccion" => $refInicial !== '' ? mb_substr($refInicial, 0, 255) : null,
+                    "registrado_por" => mb_substr((string) (Auth::user()?->name ?? "Usuario Finanzas"), 0, 255),
+                    "notas" => $notasJustificacion !== '' ? $notasJustificacion : 'Meses pagados registrados al crear la suscripción.',
+                ]);
             }
 
-            $metodoInicial = in_array($data['metodo_pago_inicial'] ?? 'transferencia', ['transferencia', 'efectivo'], true)
-                ? $data['metodo_pago_inicial']
-                : 'transferencia';
-
-            PagoGestionRemota::create([
-                "codigo_pago" => $codigoPago,
-                "suscripcion_id" => $sub->id,
-                "cliente_nombre" => $sub->cliente_nombre,
-                "ubicacion_nombre" => $sub->ubicacion_mostrable,
-                "mes_servicio" => !empty($mesesPagados) ? implode(', ', $mesesPagados) : now()->translatedFormat('F Y'),
-                "fecha_pago" => trim((string) ($data['fecha_pago_inicial'] ?? '')) ?: now()->format('Y-m-d'),
-                "moneda" => $moneda,
-                "monto_esperado" => $montoInicialPagado,
-                "monto_pagado" => $montoInicialPagado,
-                "metodo_pago" => $metodoInicial,
-                "numero_transaccion" => trim((string) ($data['referencia_pago_inicial'] ?? '')) ?: null,
-                "registrado_por" => Auth::user()?->name ?? "Usuario Finanzas",
-                "notas" => $notasJustificacion !== '' ? $notasJustificacion : 'Meses pagados registrados al crear la suscripción.',
-            ]);
-        }
+            return $sub;
+        });
 
         $this->broadcastUpdatedPayload();
 
