@@ -995,9 +995,10 @@ class IncidenciaResource extends Resource
                     ->query(fn (Builder $query) => $query->where('fecha_limite', '<', now())->whereNotIn('estado', ['Resuelta', 'Revisada_Supervisor', 'Cerrada', 'Cancelada'])),
             ])
             ->actions([
-                // ─── Tramo 0 → 1: Formalizar Vía Directa en Centro de Gestión ───
-                Tables\Actions\Action::make('formalizar_cg')
-                    ->label('Formalizar CG')
+                Tables\Actions\ActionGroup::make([
+                    // ─── Tramo 0 → 1: Formalizar Vía Directa en Centro de Gestión ───
+                    Tables\Actions\Action::make('formalizar_cg')
+                        ->label('Formalizar CG')
                     ->icon('heroicon-m-inbox-arrow-down')
                     ->color('warning')
                     ->visible(fn (Incidencia $record) => $record->estado === 'Registro_Diferido')
@@ -1404,7 +1405,12 @@ class IncidenciaResource extends Resource
                         Notification::make()->title('Post-mortem registrado')->success()->send();
                     }),
 
-                Tables\Actions\EditAction::make(),
+                    Tables\Actions\EditAction::make(),
+                ])
+                    ->icon('heroicon-m-ellipsis-horizontal')
+                    ->label('Acciones')
+                    ->tooltip('Acciones')
+                    ->color('gray'),
             ])
             ->bulkActions([
                 Tables\Actions\BulkActionGroup::make([
