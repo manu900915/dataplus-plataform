@@ -1,6 +1,76 @@
 export type Priority = 'Baja' | 'Media' | 'Alta' | 'Critica';
-export type IncidentStatus = 'Pendiente' | 'Asignada' | 'En_Progreso' | 'En_Espera' | 'Resuelta' | 'Cerrada' | 'Cancelada';
-export type IncidentType = 'CCTV' | 'SACI' | 'Redes' | 'Gestion_Remota';
+export type IncidentStatus =
+  | 'Registro_Diferido'
+  | 'Pendiente'
+  | 'Asignada'
+  | 'En_Diagnostico'
+  | 'En_Progreso'
+  | 'En_Espera'
+  | 'Resuelta'
+  | 'Revisada_Supervisor'
+  | 'Cerrada'
+  | 'Cancelada';
+export type IncidentType = 'CCTV' | 'SACI' | 'Alarma' | 'Control_Acceso' | 'Redes' | 'Gestion_Remota';
+export type CanalEntradaIncidencia = 'formal' | 'via_directa_dueno';
+export type OrigenIncidencia = 'cliente' | 'monitorizacion' | 'dueno' | 'tecnico' | 'correo' | 'telefono' | 'whatsapp';
+export type DepartamentoIncidencia = 'Centro_Gestion' | 'Soporte_ID' | 'Operacion_Instalaciones';
+export type TipoAtencionIncidencia = 'remoto' | 'campo' | 'mixto';
+export type TipoOrdenTrabajo = 'diagnostico' | 'campo' | 'reprogramacion' | 'retroactiva';
+export type EstadoOrdenTrabajo = 'emitida' | 'acusada' | 'en_ejecucion' | 'completada' | 'reprogramada' | 'cancelada';
+
+export interface ChecklistItem {
+  paso: string;
+  completado: boolean;
+  notas?: string;
+}
+
+export interface MaterialUsado {
+  nombre: string;
+  serial?: string;
+  cantidad: number;
+  costo_unitario: number;
+}
+
+export interface OrdenTrabajo {
+  id: string;
+  numero_ot: string;
+  tipo_ot: TipoOrdenTrabajo;
+  departamento_destino: 'Soporte_ID' | 'Operacion_Instalaciones';
+  especialista_nombre?: string;
+  brigada_nombre?: string;
+  alcance: string;
+  sla_objetivo_at?: string;
+  ventana_horaria?: string;
+  contacto_sitio?: string;
+  telefono_sitio?: string;
+  contexto_equipo?: string;
+  estado_ot: EstadoOrdenTrabajo;
+  acuse_recibo_at?: string;
+  acuse_recibo_por?: string;
+  hora_inicio_visita?: string;
+  hora_fin_visita?: string;
+  firmada_cliente: boolean;
+  firma_cliente_nombre?: string;
+  resuelta_primera_visita?: boolean;
+  causa_raiz_parcial?: string;
+  plan_accion?: string;
+  motivo_reprogramacion?: string;
+  es_retroactiva?: boolean;
+  created_at: string;
+}
+
+export interface IncidenciaDocumento {
+  id: string;
+  tramo: number; // 0..6
+  tipo_documento: string;
+  titulo: string;
+  resumen?: string;
+  archivo_nombre?: string;
+  archivo_url?: string;
+  obligatorio: boolean;
+  creado_por: string;
+  created_at: string;
+}
 
 export type ProjectStatus = 'borrador' | 'en_progreso' | 'completado' | 'cancelado';
 export type KanbanStatus = 'por_hacer' | 'en_progreso' | 'en_revision' | 'completado';
@@ -106,29 +176,99 @@ export interface TipoNegocio {
 export interface Incidencia {
   id: string;
   codigo: string;
+  canal_entrada?: CanalEntradaIncidencia;
+  origen_incidencia?: OrigenIncidencia;
   tipo: IncidentType;
+  departamento_asignado?: DepartamentoIncidencia;
+  tipo_atencion?: TipoAtencionIncidencia;
+  requiere_diagnostico_previo?: boolean;
   cliente_id: string;
   cliente_nombre: string;
   ubicacion_nombre?: string;
   direccion_incidencia?: string;
   contacto_local?: string;
   telefono_local?: string;
+  ventana_horaria?: string;
   titulo: string;
   descripcion: string;
+  evidencias_entrada?: string[];
+  // Tramo 0 - Vía directa
+  notificado_por_nombre?: string;
+  fecha_via_directa?: string;
+  limite_formalizacion_at?: string;
+  formalizado_en_cg_at?: string;
+  formalizado_por?: string;
+  es_retroactiva?: boolean;
+  // Tramo 3 - Diagnóstico I+D
   diagnostico?: string;
+  diagnostico_pruebas_logs?: string;
+  diagnostico_causa_preliminar?: string;
+  propuesta_solucion?: string;
+  repuestos_sugeridos?: string;
+  tiempo_estimado_horas?: number;
+  diagnostico_fecha?: string;
+  diagnostico_por?: string;
+  requiere_visita_campo?: boolean;
+  // Asignación
   tecnico_id?: string;
   tecnico_nombre?: string;
+  brigada_nombre?: string;
   estado: IncidentStatus;
   prioridad: Priority;
+  // Fechas y SLA
   fecha_reporte: string;
+  fecha_asignacion?: string;
+  fecha_inicio_trabajo?: string;
   fecha_limite?: string;
   fecha_resolucion?: string;
+  fecha_revision_supervisor?: string;
+  revisado_por?: string;
+  notas_supervisor?: string;
+  fecha_cierre?: string;
+  cerrado_por?: string;
+  // Tramo 4 - Campo
+  checklist_intervencion?: ChecklistItem[];
+  materiales_usados?: MaterialUsado[];
+  fotos_antes?: string[];
+  fotos_despues?: string[];
+  acta_conformidad_estado?: 'pendiente' | 'conforme' | 'no_conforme';
+  acta_conformidad_firma_nombre?: string;
+  acta_conformidad_fecha?: string;
+  acta_conformidad_notas?: string;
+  resuelta_primera_visita?: boolean;
+  visitas_count?: number;
+  // Tramo 5 - Cierre, tiempos y costes
+  causa_raiz_definitiva?: string;
   solucion?: string;
+  conformidad_cliente?: boolean;
+  confirmacion_cliente_via?: 'correo' | 'llamada' | 'whatsapp' | 'firma_sitio';
+  confirmacion_cliente_fecha?: string;
+  observaciones_cierre_comercial?: string;
+  proximo_mantenimiento?: string;
   costo_estimado?: number;
   gasto_transporte?: number;
   gasto_almuerzo?: number;
+  monto_facturado?: number;
+  detalle_gastos?: string;
+  horas_centro_gestion?: number;
+  horas_soporte_id?: number;
+  horas_operaciones?: number;
   cumplio_sla?: boolean;
   requiere_repuestos: boolean;
+  // Tramo 6 - Post-mortem y mejora
+  postmortem_completado?: boolean;
+  leccion_aprendida?: string;
+  accion_correctiva?: string;
+  postmortem_responsable?: string;
+  actualizo_base_conocimiento?: boolean;
+  kb_titulo?: string;
+  kb_procedimiento?: string;
+  es_reincidente?: boolean;
+  propuesta_mejora?: string;
+  postmortem_fecha?: string;
+  // Relaciones
+  ordenes_trabajo?: OrdenTrabajo[];
+  documentos?: IncidenciaDocumento[];
   creado_por: string;
 }
 

@@ -249,15 +249,16 @@ export const App: React.FC = () => {
     }));
   };
 
-  // Handlers for Incidencias
-  const handleAddIncidencia = (nueva: Omit<Incidencia, 'id' | 'codigo' | 'fecha_reporte'>) => {
+  const handleAddIncidencia = (nueva: Incidencia | Omit<Incidencia, 'id' | 'codigo' | 'fecha_reporte'>) => {
+    const year = new Date().getFullYear();
     const codeNumber = incidencias.length + 1;
-    const code = `INC-${String(codeNumber).padStart(4, '0')}`;
+    const fallbackCode = `INC-${year}-${String(codeNumber).padStart(4, '0')}`;
+    const candidate = nueva as Partial<Incidencia>;
     const newInc: Incidencia = {
-      ...nueva,
-      id: `inc-${Date.now()}`,
-      codigo: code,
-      fecha_reporte: new Date().toISOString()
+      ...(nueva as Incidencia),
+      id: candidate.id || `inc-${Date.now()}`,
+      codigo: candidate.codigo || fallbackCode,
+      fecha_reporte: candidate.fecha_reporte || new Date().toISOString()
     };
     setIncidencias([newInc, ...incidencias]);
   };
@@ -311,16 +312,22 @@ export const App: React.FC = () => {
   };
 
   // Handlers for Clientes
-  const handleAddCliente = (nuevo: Omit<Cliente, 'id' | 'codigo' | 'created_at'>) => {
+  const handleAddCliente = (nuevo: Omit<Cliente, 'id' | 'codigo' | 'created_at'>): Cliente => {
     const codeNumber = clientes.length + 1;
     const code = `CLI-${String(codeNumber).padStart(4, '0')}`;
+    const newId = `cli-${Date.now()}`;
     const newCli: Cliente = {
       ...nuevo,
-      id: `cli-${Date.now()}`,
+      id: newId,
       codigo: code,
+      ubicaciones: (nuevo.ubicaciones || []).map((u) => ({
+        ...u,
+        cliente_id: u.cliente_id || newId,
+      })),
       created_at: new Date().toISOString()
     };
-    setClientes([newCli, ...clientes]);
+    setClientes((prev) => [newCli, ...prev]);
+    return newCli;
   };
 
   const handleUpdateCliente = (actualizado: Cliente) => {
@@ -603,6 +610,8 @@ export const App: React.FC = () => {
                 clientes={clientes}
                 onAddIncidencia={handleAddIncidencia}
                 onUpdateIncidencia={handleUpdateIncidencia}
+                onAddCliente={handleAddCliente}
+                onNavigateClientes={() => setCurrentModule('clientes')}
               />
             )}
 

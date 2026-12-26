@@ -2,9 +2,13 @@
 
 namespace App\Filament\Resources\IncidenciaResource\Pages;
 
+use App\Filament\Resources\ClienteResource;
 use App\Filament\Resources\IncidenciaResource;
+use App\Filament\Resources\IncidenciaResource\Widgets\IncidenciasWorkflowStats;
 use App\Models\Incidencia;
 use Filament\Actions;
+use Filament\Forms;
+use Filament\Notifications\Notification;
 use Filament\Resources\Components\Tab;
 use Filament\Resources\Pages\ListRecords;
 use Illuminate\Database\Eloquent\Builder;
@@ -13,10 +17,94 @@ class ListIncidencias extends ListRecords
 {
     protected static string $resource = IncidenciaResource::class;
 
+    protected function getHeaderWidgets(): array
+    {
+        return [
+            IncidenciasWorkflowStats::class,
+        ];
+    }
+
     protected function getHeaderActions(): array
     {
         return [
-            Actions\CreateAction::make()->label('Nueva Incidencia'),
+            // Aviso rápido de 30 segundos para Vía Directa del Dueño (Tramo 0)
+            Actions\Action::make('aviso_via_directa')
+                ->label('Aviso Vía Directa (≤24h)')
+                ->icon('heroicon-o-bolt')
+                ->color('warning')
+                ->modalHeading('Aviso Rápido · Vía Directa del Dueño')
+                ->modalDescription('Registra la incidencia en 30 segundos. El Centro de Gestión tendrá ≤ 24 h para formalizar el ticket y mantener trazabilidad.')
+                ->form([
+                    Forms\Components\Select::make('cliente_id')
+                        ->label('Cliente')
+                        ->relationship('cliente', 'nombre')
+                        ->searchable()
+                        ->preload()
+                        ->required()
+                        ->createOptionForm(fn () => IncidenciaResource::getQuickClienteFormSchema())
+                        ->createOptionUsing(fn (array $data) => IncidenciaResource::createQuickCliente($data))
+                        ->createOptionAction(fn (Forms\Components\Actions\Action $action) => $action
+                            ->label('Crear cliente')
+                            ->tooltip('Crear un cliente nuevo sin salir del aviso')
+                            ->modalHeading('Crear Nuevo Cliente')
+                            ->modalSubmitActionLabel('Crear y seleccionar')
+                            ->modalWidth('xl'))
+                        ->hintAction(
+                            Forms\Components\Actions\Action::make('ir_crear_cliente_vd')
+                                ->label('Crear cliente completo ↗')
+                                ->icon('heroicon-m-user-plus')
+                                ->color('primary')
+                                ->url(fn () => ClienteResource::getUrl('create'), shouldOpenInNewTab: true)
+                        ),
+                    Forms\Components\Select::make('tipo')
+                        ->label('Servicio')
+                        ->options([
+                            'CCTV'           => 'CCTV',
+                            'SACI'           => 'SACI',
+                            'Alarma'         => 'Alarma',
+                            'Control_Acceso' => 'Control de Acceso',
+                            'Redes'          => 'Redes',
+                            'Gestion_Remota' => 'Gestión Remota',
+                        ])
+                        ->default('CCTV')
+                        ->required(),
+                    Forms\Components\TextInput::make('titulo')
+                        ->label('Resumen breve')
+                        ->required()
+                        ->placeholder('Ej. Cámara del portón caída (llamada directa dueño)'),
+                    Forms\Components\Textarea::make('descripcion')
+                        ->label('Descripción recibida')
+                        ->required()
+                        ->rows(2),
+                    Forms\Components\Toggle::make('es_retroactiva')
+                        ->label('¿La atención ya se ejecutó (requiere OT retroactiva)?')
+                        ->default(false),
+                ])
+                ->action(function (array $data) {
+                    $inc = Incidencia::create([
+                        'canal_entrada'         => 'via_directa_dueno',
+                        'origen_incidencia'     => 'dueno',
+                        'cliente_id'            => $data['cliente_id'],
+                        'tipo'                  => $data['tipo'],
+                        'titulo'                => $data['titulo'],
+                        'descripcion'           => $data['descripcion'],
+                        'prioridad'             => 'Alta',
+                        'estado'                => 'Registro_Diferido',
+                        'es_retroactiva'        => $data['es_retroactiva'] ?? false,
+                        'notificado_por_id'     => auth()->id(),
+                        'notificado_por_nombre' => auth()->user()?->name ?? 'Especialista',
+                        'fecha_via_directa'     => now(),
+                        'limite_formalizacion_at' => now()->addHours(24),
+                    ]);
+
+                    Notification::make()
+                        ->title('Aviso rápido creado')
+                        ->body("{$inc->codigo} quedó en cola del Centro de Gestión para formalizar en ≤ 24 h.")
+                        ->warning()
+                        ->send();
+                }),
+
+            Actions\CreateAction::make()->label('Nuevo Ticket Formal'),
         ];
     }
 
@@ -26,27 +114,37 @@ class ListIncidencias extends ListRecords
             'todas' => Tab::make('Todas')
                 ->badge(Incidencia::count()),
 
-            'pendientes' => Tab::make('1. Pendientes')
+            'via_directa' => Tab::make('0. Vía Directa')
+                ->badge(Incidencia::where('estado', 'Registro_Diferido')->count())
+                ->badgeColor('warning')
+                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Registro_Diferido')),
+
+            'triaje' => Tab::make('1. Triaje CG')
                 ->badge(Incidencia::where('estado', 'Pendiente')->count())
                 ->badgeColor('gray')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Pendiente')),
 
-            'en_curso' => Tab::make('2. En Campo')
-                ->badge(Incidencia::whereIn('estado', ['Asignada', 'En_Progreso', 'En_Espera'])->count())
+            'distribucion' => Tab::make('2. Distribución / OT')
+                ->badge(Incidencia::where('estado', 'Asignada')->count())
                 ->badgeColor('info')
-                ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['Asignada', 'En_Progreso', 'En_Espera'])),
+                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Asignada')),
 
-            'revisar_supervisor' => Tab::make('3. Por Revisar (Supervisor)')
-                ->badge(Incidencia::where('estado', 'Resuelta')->count())
+            'diagnostico' => Tab::make('3. Diagnóstico I+D')
+                ->badge(Incidencia::where('estado', 'En_Diagnostico')->count())
+                ->badgeColor('info')
+                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'En_Diagnostico')),
+
+            'campo' => Tab::make('4. Campo / Reprog.')
+                ->badge(Incidencia::whereIn('estado', ['En_Progreso', 'En_Espera'])->count())
                 ->badgeColor('warning')
-                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Resuelta')),
+                ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['En_Progreso', 'En_Espera'])),
 
-            'cerrar_comercial' => Tab::make('4. Por Cerrar (Comercial)')
-                ->badge(Incidencia::where('estado', 'Revisada_Supervisor')->count())
+            'cierre' => Tab::make('5. VºBº / Cierre')
+                ->badge(Incidencia::whereIn('estado', ['Resuelta', 'Revisada_Supervisor'])->count())
                 ->badgeColor('primary')
-                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Revisada_Supervisor')),
+                ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['Resuelta', 'Revisada_Supervisor'])),
 
-            'cerradas' => Tab::make('5. Cerradas')
+            'postmortem' => Tab::make('6. Cerradas / KB')
                 ->badge(Incidencia::where('estado', 'Cerrada')->count())
                 ->badgeColor('success')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Cerrada')),
