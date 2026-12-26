@@ -108,46 +108,66 @@ class ListIncidencias extends ListRecords
         ];
     }
 
+    /**
+     * Genera el tooltip adaptativo (claro/oscuro) de Tippy/Alpine usado por Filament v3.
+     */
+    private function tooltipAttr(string $texto): array
+    {
+        $contenido = json_encode($texto, JSON_UNESCAPED_UNICODE | JSON_HEX_APOS);
+
+        return [
+            'x-tooltip' => "{ content: {$contenido}, theme: \$store.theme }",
+        ];
+    }
+
     public function getTabs(): array
     {
         return [
             'todas' => Tab::make('Todas')
-                ->badge(Incidencia::count()),
+                ->badge(Incidencia::count())
+                ->extraAttributes($this->tooltipAttr('Muestra todas las incidencias registradas en el sistema.')),
 
             'via_directa' => Tab::make('0. Vía Directa')
                 ->badge(Incidencia::where('estado', 'Registro_Diferido')->count())
                 ->badgeColor('warning')
-                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Registro_Diferido')),
+                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Registro_Diferido'))
+                ->extraAttributes($this->tooltipAttr('Avisos recibidos directo del dueño, pendientes de formalizar en ≤24 h.')),
 
             'triaje' => Tab::make('1. Triaje CG')
                 ->badge(Incidencia::where('estado', 'Pendiente')->count())
                 ->badgeColor('gray')
-                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Pendiente')),
+                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Pendiente'))
+                ->extraAttributes($this->tooltipAttr('Tickets recién abiertos pendientes de clasificar y asignar SLA.')),
 
             'distribucion' => Tab::make('2. Distribución / OT')
                 ->badge(Incidencia::where('estado', 'Asignada')->count())
                 ->badgeColor('info')
-                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Asignada')),
+                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Asignada'))
+                ->extraAttributes($this->tooltipAttr('Tickets asignados con Orden de Trabajo emitida al departamento.')),
 
             'diagnostico' => Tab::make('3. Diagnóstico I+D')
                 ->badge(Incidencia::where('estado', 'En_Diagnostico')->count())
                 ->badgeColor('info')
-                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'En_Diagnostico')),
+                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'En_Diagnostico'))
+                ->extraAttributes($this->tooltipAttr('Incidencias en análisis técnico remoto o pruebas por Soporte I+D.')),
 
             'campo' => Tab::make('4. Campo / Reprog.')
                 ->badge(Incidencia::whereIn('estado', ['En_Progreso', 'En_Espera'])->count())
                 ->badgeColor('warning')
-                ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['En_Progreso', 'En_Espera'])),
+                ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['En_Progreso', 'En_Espera']))
+                ->extraAttributes($this->tooltipAttr('Intervenciones en sitio o reprogramadas tras la primera visita.')),
 
             'cierre' => Tab::make('5. VºBº / Cierre')
                 ->badge(Incidencia::whereIn('estado', ['Resuelta', 'Revisada_Supervisor'])->count())
                 ->badgeColor('primary')
-                ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['Resuelta', 'Revisada_Supervisor'])),
+                ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['Resuelta', 'Revisada_Supervisor']))
+                ->extraAttributes($this->tooltipAttr('Incidencias resueltas pendientes de revisión y cierre comercial.')),
 
             'postmortem' => Tab::make('6. Cerradas / KB')
                 ->badge(Incidencia::where('estado', 'Cerrada')->count())
                 ->badgeColor('success')
-                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Cerrada')),
+                ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Cerrada'))
+                ->extraAttributes($this->tooltipAttr('Tickets cerrados con costes y lecciones aprendidas documentadas.')),
         ];
     }
 }

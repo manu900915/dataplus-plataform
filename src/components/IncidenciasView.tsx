@@ -345,15 +345,15 @@ export const IncidenciasView: React.FC<IncidenciasViewProps> = ({
     });
   }, [incidencias, tramoFilter, typeFilter, priorityFilter, canalFilter, searchTerm]);
 
-  const tramoTabs: Array<{ id: TramoFilter; label: string; count: number }> = [
-    { id: 'todos', label: 'Todas', count: incidencias.length },
-    { id: 0, label: '0 · Vía Directa', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 0).length },
-    { id: 1, label: '1 · Triaje CG', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 1).length },
-    { id: 2, label: '2 · OT', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 2).length },
-    { id: 3, label: '3 · I+D', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 3).length },
-    { id: 4, label: '4 · Campo', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 4).length },
-    { id: 5, label: '5 · Cierre', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 5).length },
-    { id: 6, label: '6 · Post-mortem', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 6).length },
+  const tramoTabs: Array<{ id: TramoFilter; label: string; count: number; tooltip: string }> = [
+    { id: 'todos', label: 'Todas', count: incidencias.length, tooltip: 'Muestra todas las incidencias registradas en el sistema.' },
+    { id: 0, label: '0 · Vía Directa', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 0).length, tooltip: 'Avisos recibidos directo del dueño, pendientes de formalizar en ≤24 h.' },
+    { id: 1, label: '1 · Triaje CG', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 1).length, tooltip: 'Tickets recién abiertos pendientes de clasificar y asignar SLA.' },
+    { id: 2, label: '2 · OT', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 2).length, tooltip: 'Tickets asignados con Orden de Trabajo emitida al departamento.' },
+    { id: 3, label: '3 · I+D', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 3).length, tooltip: 'Incidencias en análisis técnico remoto o pruebas por Soporte I+D.' },
+    { id: 4, label: '4 · Campo', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 4).length, tooltip: 'Intervenciones en sitio o reprogramadas tras la primera visita.' },
+    { id: 5, label: '5 · Cierre', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 5).length, tooltip: 'Incidencias resueltas pendientes de revisión y cierre comercial.' },
+    { id: 6, label: '6 · Post-mortem', count: incidencias.filter((i) => getTramoOfIncidencia(i) === 6).length, tooltip: 'Tickets cerrados con costes y lecciones aprendidas documentadas.' },
   ];
 
   return (
@@ -499,6 +499,7 @@ export const IncidenciasView: React.FC<IncidenciasViewProps> = ({
               <button
                 key={String(t.id)}
                 type="button"
+                title={t.tooltip}
                 onClick={() => setTramoFilter(t.id)}
                 className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer ${
                   tramoFilter === t.id
