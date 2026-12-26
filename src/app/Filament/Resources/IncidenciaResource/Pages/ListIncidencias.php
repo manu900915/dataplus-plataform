@@ -104,6 +104,12 @@ class ListIncidencias extends ListRecords
                         ->send();
                 }),
 
+            Actions\Action::make('seguimiento_kanban')
+                ->label('Seguimiento Kanban')
+                ->icon('heroicon-o-view-columns')
+                ->color('info')
+                ->url(IncidenciaResource::getUrl('kanban')),
+
             Actions\CreateAction::make()->label('Nuevo Ticket Formal'),
         ];
     }

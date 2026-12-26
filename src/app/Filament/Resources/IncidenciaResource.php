@@ -56,6 +56,33 @@ class IncidenciaResource extends Resource
             ->orderBy('name');
     }
 
+    /**
+     * Solo los roles Supervisor, Comercial o Administrador (o permiso explícito)
+     * tienen privilegio para cambiar el estado de una incidencia.
+     */
+    public static function canCambiarEstado(?User $user = null): bool
+    {
+        $user = $user ?? auth()->user();
+        if (!$user) {
+            return false;
+        }
+
+        if ($user->can('administrar') || $user->can('cambiar_estado_incidencia')) {
+            return true;
+        }
+
+        $rolesAutorizados = ['supervisor', 'comercial', 'admin', 'administrador', 'superadmin', 'super_admin'];
+        $userRoles = $user->getRoleNames()->map(fn ($r) => mb_strtolower((string) $r))->all();
+
+        foreach ($userRoles as $role) {
+            if (in_array($role, $rolesAutorizados, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static function getNavigationBadge(): ?string
     {
         try {
@@ -427,6 +454,11 @@ class IncidenciaResource extends Resource
                                             ->options(Incidencia::ESTADO_LABELS)
                                             ->required()
                                             ->default('Pendiente')
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !static::canCambiarEstado())
+                                            ->dehydrated(fn (?Incidencia $record) => $record === null || static::canCambiarEstado())
+                                            ->helperText(fn (?Incidencia $record) => ($record !== null && !static::canCambiarEstado())
+                                                ? 'Solo Supervisor, Comercial o Administrador pueden cambiar el estado.'
+                                                : null)
                                             ->native(false),
 
                                         Forms\Components\Select::make('departamento_asignado')
@@ -1332,12 +1364,59 @@ class IncidenciaResource extends Resource
                         Notification::make()->title('Incidencia Culminada')->body('Pasa a revisión / cierre.')->success()->send();
                     }),
 
+                // ─── Cambio rápido de estado (Solo Supervisor / Comercial / Admin) ───
+                Tables\Actions\Action::make('cambiar_estado')
+                    ->label('Cambiar estado')
+                    ->icon('heroicon-m-arrows-right-left')
+                    ->color('primary')
+                    ->visible(fn () => static::canCambiarEstado())
+                    ->form([
+                        Forms\Components\Select::make('estado')
+                            ->label('Nuevo Estado')
+                            ->options(Incidencia::ESTADO_LABELS)
+                            ->default(fn (Incidencia $record) => $record->estado)
+                            ->required()
+                            ->native(false),
+                    ])
+                    ->action(function (Incidencia $record, array $data) {
+                        if (!static::canCambiarEstado()) {
+                            Notification::make()->title('Permiso denegado')->danger()->send();
+                            return;
+                        }
+                        $anterior = $record->estado;
+                        $nuevo = $data['estado'];
+                        if ($anterior === $nuevo) {
+                            return;
+                        }
+                        $updates = ['estado' => $nuevo];
+                        if ($nuevo === 'Revisada_Supervisor' && !$record->fecha_revision_supervisor) {
+                            $updates['fecha_revision_supervisor'] = now();
+                            $updates['revisado_por'] = auth()->id();
+                        }
+                        if ($nuevo === 'Resuelta' && !$record->fecha_resolucion) {
+                            $updates['fecha_resolucion'] = now();
+                        }
+                        if ($nuevo === 'Cerrada' && !$record->fecha_cierre) {
+                            $updates['fecha_cierre'] = now();
+                        }
+                        $record->update($updates);
+                        $record->registrarDocumento(
+                            $record->tramo_actual,
+                            'ticket',
+                            'Cambio de estado',
+                            (Incidencia::ESTADO_LABELS[$anterior] ?? $anterior) . ' → ' . (Incidencia::ESTADO_LABELS[$nuevo] ?? $nuevo) . ' · Por: ' . (auth()->user()?->name ?? 'Usuario'),
+                            null,
+                            false
+                        );
+                        Notification::make()->title('Estado actualizado')->success()->send();
+                    }),
+
                 // ─── VºBº Supervisor ───
                 Tables\Actions\Action::make('aprobar_supervisor')
                     ->label('VºBº')
                     ->icon('heroicon-m-shield-check')
                     ->color('success')
-                    ->visible(fn (Incidencia $record) => $record->estado === 'Resuelta')
+                    ->visible(fn (Incidencia $record) => $record->estado === 'Resuelta' && static::canCambiarEstado())
                     ->form([
                         Forms\Components\Textarea::make('notas_supervisor')
                             ->label('Dictamen Técnico y Validación de Gastos')
@@ -1345,6 +1424,10 @@ class IncidenciaResource extends Resource
                             ->rows(2),
                     ])
                     ->action(function (Incidencia $record, array $data) {
+                        if (!static::canCambiarEstado()) {
+                            Notification::make()->title('Permiso denegado')->danger()->send();
+                            return;
+                        }
                         $record->update([
                             'estado'                    => 'Revisada_Supervisor',
                             'revisado_por'              => auth()->id(),
@@ -1360,7 +1443,7 @@ class IncidenciaResource extends Resource
                     ->label('Cerrar')
                     ->icon('heroicon-m-document-check')
                     ->color('success')
-                    ->visible(fn (Incidencia $record) => $record->estado === 'Revisada_Supervisor')
+                    ->visible(fn (Incidencia $record) => $record->estado === 'Revisada_Supervisor' && static::canCambiarEstado())
                     ->form([
                         Forms\Components\Toggle::make('conformidad_cliente')
                             ->label('¿Cliente conforme con el servicio?')
@@ -1459,6 +1542,7 @@ class IncidenciaResource extends Resource
     {
         return [
             'index'  => Pages\ListIncidencias::route('/'),
+            'kanban' => Pages\KanbanIncidencias::route('/kanban'),
             'create' => Pages\CreateIncidencia::route('/create'),
             'edit'   => Pages\EditIncidencia::route('/{record}/edit'),
         ];

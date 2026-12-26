@@ -5,6 +5,7 @@ import {
   Bolt,
   CheckCircle2,
   Clock,
+  Columns3,
   Download,
   ExternalLink,
   GitBranch,
@@ -20,11 +21,13 @@ import {
   Cliente,
   DepartamentoIncidencia,
   Incidencia,
+  IncidentStatus,
   IncidentType,
   OrigenIncidencia,
   Priority,
 } from '../types';
 import { IncidenciaDetailModal } from './incidencias/IncidenciaDetailModal';
+import { IncidenciasKanbanBoard } from './incidencias/IncidenciasKanbanBoard';
 import { InformeMensualPanel } from './incidencias/InformeMensualPanel';
 import { WorkflowDiagramPanel } from './incidencias/WorkflowDiagramPanel';
 import {
@@ -50,7 +53,7 @@ interface IncidenciasViewProps {
 
 const CREATE_CLIENTE_OPTION = '__crear_cliente__';
 
-type MainView = 'tickets' | 'flujo' | 'informe';
+type MainView = 'tickets' | 'kanban' | 'flujo' | 'informe';
 type TramoFilter = 'todos' | 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 export const IncidenciasView: React.FC<IncidenciasViewProps> = ({
@@ -454,6 +457,16 @@ export const IncidenciasView: React.FC<IncidenciasViewProps> = ({
         </button>
         <button
           type="button"
+          onClick={() => setMainView('kanban')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold cursor-pointer ${
+            mainView === 'kanban' ? 'bg-teal-500 text-slate-950' : 'bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800'
+          }`}
+        >
+          <Columns3 className="h-3.5 w-3.5" />
+          Seguimiento Kanban
+        </button>
+        <button
+          type="button"
           onClick={() => setMainView('flujo')}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold cursor-pointer ${
             mainView === 'flujo' ? 'bg-teal-500 text-slate-950' : 'bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800'
@@ -473,6 +486,49 @@ export const IncidenciasView: React.FC<IncidenciasViewProps> = ({
           Informe Mensual & Métricas
         </button>
       </div>
+
+      {/* Sub-view: Seguimiento Kanban */}
+      {mainView === 'kanban' && (
+        <IncidenciasKanbanBoard
+          incidencias={incidencias}
+          onOpenDetail={(inc) => setSelectedIncidencia(inc)}
+          onChangeEstado={(inc, nuevoEstado: IncidentStatus, actorLabel: string) => {
+            const nowIso = new Date().toISOString();
+            const antLabel = STATUS_META[inc.estado]?.label || inc.estado;
+            const newLabel = STATUS_META[nuevoEstado]?.label || nuevoEstado;
+            const updated: Incidencia = {
+              ...inc,
+              estado: nuevoEstado,
+              formalizado_en_cg_at:
+                nuevoEstado === 'Pendiente' && !inc.formalizado_en_cg_at ? nowIso : inc.formalizado_en_cg_at,
+              fecha_asignacion:
+                nuevoEstado === 'Asignada' && !inc.fecha_asignacion ? nowIso : inc.fecha_asignacion,
+              fecha_resolucion:
+                nuevoEstado === 'Resuelta' && !inc.fecha_resolucion ? nowIso : inc.fecha_resolucion,
+              fecha_revision_supervisor:
+                nuevoEstado === 'Revisada_Supervisor' && !inc.fecha_revision_supervisor
+                  ? nowIso
+                  : inc.fecha_revision_supervisor,
+              fecha_cierre:
+                nuevoEstado === 'Cerrada' && !inc.fecha_cierre ? nowIso : inc.fecha_cierre,
+              documentos: [
+                ...(inc.documentos || []),
+                {
+                  id: `doc-${Date.now()}`,
+                  tramo: STATUS_META[nuevoEstado]?.tramo ?? 1,
+                  tipo_documento: 'ticket',
+                  titulo: 'Cambio de estado en Kanban',
+                  resumen: `${antLabel} → ${newLabel} · Por: ${actorLabel}`,
+                  obligatorio: false,
+                  creado_por: actorLabel,
+                  created_at: nowIso,
+                },
+              ],
+            };
+            onUpdateIncidencia(updated);
+          }}
+        />
+      )}
 
       {/* Sub-view 1: Interactive Flow Diagram & Doc Matrix */}
       {mainView === 'flujo' && (

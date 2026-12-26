@@ -72,6 +72,7 @@ class PermissionSeeder extends Seeder
         // ============================================
         Permission::firstOrCreate(['name' => 'ver_incidencias', 'guard_name' => 'web']);
         Permission::firstOrCreate(['name' => 'crear_incidencias', 'guard_name' => 'web']);
+        Permission::firstOrCreate(['name' => 'cambiar_estado_incidencia', 'guard_name' => 'web']);
         Permission::firstOrCreate(['name' => 'ver_contratos', 'guard_name' => 'web']);
         Permission::firstOrCreate(['name' => 'ver_servicios', 'guard_name' => 'web']);
 
@@ -85,11 +86,30 @@ class PermissionSeeder extends Seeder
         // CREAR ROLES
         // ============================================
         $adminRole = Role::firstOrCreate(['name' => 'admin', 'guard_name' => 'web']);
+        $supervisorRole = Role::firstOrCreate(['name' => 'supervisor', 'guard_name' => 'web']);
+        $comercialRole = Role::firstOrCreate(['name' => 'comercial', 'guard_name' => 'web']);
         $userRole = Role::firstOrCreate(['name' => 'user', 'guard_name' => 'web']);
         $viewerRole = Role::firstOrCreate(['name' => 'viewer', 'guard_name' => 'web']);
 
         // Admin tiene todos los permisos
         $adminRole->givePermissionTo(Permission::all());
+
+        // Supervisor y Comercial pueden gestionar y cambiar estados de incidencias
+        $supervisorRole->givePermissionTo([
+            'ver_incidencias',
+            'crear_incidencias',
+            'cambiar_estado_incidencia',
+            'ver_proyectos',
+            'ver_reportes',
+        ]);
+        $comercialRole->givePermissionTo([
+            'ver_incidencias',
+            'crear_incidencias',
+            'cambiar_estado_incidencia',
+            'ver_contratos',
+            'ver_servicios',
+            'ver_ventas',
+        ]);
 
         // User tiene permisos básicos de operación
         $userRole->givePermissionTo([
