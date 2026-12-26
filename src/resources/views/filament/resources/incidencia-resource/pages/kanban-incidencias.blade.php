@@ -355,6 +355,9 @@
                                     'Media'   => 'P3 · 24h',
                                     default   => 'P4 · 72h',
                                 };
+                                $ultimaOt = $inc->ordenesTrabajo
+                                    ->sortByDesc('id')
+                                    ->first();
                                 $otAcusada = $inc->ordenesTrabajo
                                     ->filter(fn ($o) => $o->estaAcusada())
                                     ->sortByDesc('id')
@@ -414,6 +417,16 @@
                                     >
                                         Editar
                                     </a>
+                                    @if($ultimaOt)
+                                        <a
+                                            href="{{ route('ordenes-trabajo.preview', $ultimaOt) }}"
+                                            target="_blank"
+                                            class="dp-ikb-link"
+                                            style="color:#7dd3fc;border-color:rgba(56,189,248,0.38);background:rgba(56,189,248,0.1);"
+                                        >
+                                            Ver OT
+                                        </a>
+                                    @endif
                                     @if($otAcusada)
                                         <a
                                             href="{{ route('ordenes-trabajo.pdf', $otAcusada) }}"

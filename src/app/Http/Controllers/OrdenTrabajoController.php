@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\OrdenTrabajo;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Response;
+use Illuminate\View\View;
 
 class OrdenTrabajoController extends Controller
 {
@@ -64,5 +65,26 @@ class OrdenTrabajoController extends Controller
         );
 
         return $this->buildPdf($ordenTrabajo)->stream($this->safeFilename($ordenTrabajo));
+    }
+
+    /**
+     * Muestra la vista previa HTML de solo lectura de la Orden de Trabajo (disponible antes y después del acuse).
+     */
+    public function vistaPrevia(OrdenTrabajo $ordenTrabajo): View
+    {
+        $ordenTrabajo->load([
+            'incidencia.cliente',
+            'incidencia.ubicacion',
+            'incidencia.servicio',
+            'especialista',
+            'brigada',
+            'receptor',
+            'creador',
+        ]);
+
+        return view('ordenes-trabajo.preview', [
+            'ot' => $ordenTrabajo,
+            'incidencia' => $ordenTrabajo->incidencia,
+        ]);
     }
 }

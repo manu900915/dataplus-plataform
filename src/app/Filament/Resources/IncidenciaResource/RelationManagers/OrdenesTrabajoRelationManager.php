@@ -229,6 +229,13 @@ class OrdenesTrabajoRelationManager extends RelationManager
             ])
             ->actions([
                 Tables\Actions\ActionGroup::make([
+                    Tables\Actions\Action::make('vista_previa_ot')
+                        ->label('Vista Previa OT')
+                        ->icon('heroicon-m-eye')
+                        ->color('info')
+                        ->url(fn (OrdenTrabajo $record) => route('ordenes-trabajo.preview', $record))
+                        ->openUrlInNewTab(),
+
                     Tables\Actions\Action::make('descargar_pdf')
                         ->label('Descargar PDF')
                         ->icon('heroicon-m-arrow-down-tray')

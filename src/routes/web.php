@@ -25,8 +25,11 @@ Route::get('/proyectos/{proyecto}/presupuesto/pdf', [PresupuestoController::clas
 Route::patch('/proyectos/{proyecto}/kanban', [ProyectoKanbanController::class, 'update'])
     ->name('proyectos.kanban.update');
 
-// Órdenes de Trabajo (descarga en PDF e impresión)
+// Órdenes de Trabajo (vista previa siempre disponible; PDF e impresión solo tras acuse)
 Route::middleware('auth')->group(function () {
+    Route::get('/ordenes-trabajo/{ordenTrabajo}/vista-previa', [OrdenTrabajoController::class, 'vistaPrevia'])
+        ->name('ordenes-trabajo.preview');
+
     Route::get('/ordenes-trabajo/{ordenTrabajo}/pdf', [OrdenTrabajoController::class, 'exportarPdf'])
         ->name('ordenes-trabajo.pdf');
 

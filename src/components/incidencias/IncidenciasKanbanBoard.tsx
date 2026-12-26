@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Download,
+  Eye,
   Lock,
   Printer,
   Search,
@@ -10,9 +11,11 @@ import {
   Incidencia,
   IncidentStatus,
   IncidentType,
+  OrdenTrabajo,
   Priority,
 } from '../../types';
 import { downloadOtPdf, printOt } from './otPdf';
+import { OtPreviewModal } from './OtPreviewModal';
 import {
   formatRemaining,
   PRIORITY_META,
@@ -113,6 +116,7 @@ export const IncidenciasKanbanBoard: React.FC<IncidenciasKanbanBoardProps> = ({
   const [showClosed, setShowClosed] = useState(true);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [overCol, setOverCol] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<{ inc: Incidencia; ot: OrdenTrabajo } | null>(null);
 
   const canChangeEstado = role === 'supervisor' || role === 'comercial' || role === 'admin';
 
@@ -271,6 +275,7 @@ export const IncidenciasKanbanBoard: React.FC<IncidenciasKanbanBoardProps> = ({
                 ) : (
                   colItems.map((inc) => {
                     const pMeta = PRIORITY_META[inc.prioridad];
+                    const ultimaOt = (inc.ordenes_trabajo || [])[0];
                     const otAcusada = (inc.ordenes_trabajo || []).find(
                       (o) =>
                         Boolean(o.acuse_recibo_at) ||
@@ -342,6 +347,17 @@ export const IncidenciasKanbanBoard: React.FC<IncidenciasKanbanBoardProps> = ({
                           >
                             Gestionar
                           </button>
+                          {ultimaOt && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewTarget({ inc, ot: ultimaOt })}
+                              title="Vista previa de la OT (disponible antes del acuse)"
+                              className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 px-2 py-0.5 text-[10px] font-semibold text-sky-300 cursor-pointer"
+                            >
+                              <Eye className="h-3 w-3" />
+                              Ver OT
+                            </button>
+                          )}
                           {otAcusada && (
                             <>
                               <button
@@ -387,6 +403,13 @@ export const IncidenciasKanbanBoard: React.FC<IncidenciasKanbanBoardProps> = ({
           );
         })}
       </div>
+      {previewTarget && (
+        <OtPreviewModal
+          incidencia={previewTarget.inc}
+          ot={previewTarget.ot}
+          onClose={() => setPreviewTarget(null)}
+        />
+      )}
     </div>
   );
 };

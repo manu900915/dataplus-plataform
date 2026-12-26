@@ -1168,7 +1168,18 @@ class IncidenciaResource extends Resource
                             ->send();
                     }),
 
-                // ─── Descarga e Impresión directa de la última OT acusada ───
+                // ─── Vista previa, Descarga e Impresión de la última OT ───
+                Tables\Actions\Action::make('vista_previa_ultima_ot')
+                    ->label('Vista Previa OT')
+                    ->icon('heroicon-m-eye')
+                    ->color('info')
+                    ->visible(fn (Incidencia $record) => $record->ordenesTrabajo->isNotEmpty())
+                    ->url(function (Incidencia $record) {
+                        $ot = $record->ordenesTrabajo->sortByDesc('id')->first();
+                        return $ot ? route('ordenes-trabajo.preview', $ot) : null;
+                    })
+                    ->openUrlInNewTab(),
+
                 Tables\Actions\Action::make('descargar_ultima_ot_pdf')
                     ->label('Descargar OT (PDF)')
                     ->icon('heroicon-m-arrow-down-tray')

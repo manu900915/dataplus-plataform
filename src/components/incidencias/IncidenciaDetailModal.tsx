@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   Cpu,
   Download,
+  Eye,
   FileText,
   Lightbulb,
   Plus,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { downloadOtPdf, printOt } from './otPdf';
+import { OtPreviewModal } from './OtPreviewModal';
 import {
   DepartamentoIncidencia,
   Incidencia,
@@ -98,6 +100,9 @@ export const IncidenciaDetailModal: React.FC<IncidenciaDetailModalProps> = ({
 
   // Custom checklist step
   const [newPaso, setNewPaso] = useState('');
+
+  // Read-only OT preview modal
+  const [previewOt, setPreviewOt] = useState<OrdenTrabajo | null>(null);
 
   const addDoc = (
     current: Incidencia,
@@ -815,6 +820,15 @@ export const IncidenciaDetailModal: React.FC<IncidenciaDetailModalProps> = ({
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewOt(ot)}
+                          title="Vista previa de la Orden de Trabajo (disponible antes del acuse)"
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 px-2.5 py-1.5 text-[11px] font-bold cursor-pointer"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Vista Previa
+                        </button>
                         {(Boolean(ot.acuse_recibo_at) ||
                           ['acusada', 'en_ejecucion', 'completada', 'reprogramada'].includes(ot.estado_ot)) ? (
                           <>
@@ -1444,6 +1458,13 @@ export const IncidenciaDetailModal: React.FC<IncidenciaDetailModalProps> = ({
           </div>
         </div>
       </div>
+      {previewOt && (
+        <OtPreviewModal
+          incidencia={draft}
+          ot={previewOt}
+          onClose={() => setPreviewOt(null)}
+        />
+      )}
     </div>
   );
 };
