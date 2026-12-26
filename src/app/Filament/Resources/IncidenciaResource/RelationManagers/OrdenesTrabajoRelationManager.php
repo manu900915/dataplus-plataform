@@ -233,6 +233,7 @@ class OrdenesTrabajoRelationManager extends RelationManager
                         ->label('Descargar PDF')
                         ->icon('heroicon-m-arrow-down-tray')
                         ->color('success')
+                        ->visible(fn (OrdenTrabajo $record) => $record->estaAcusada())
                         ->url(fn (OrdenTrabajo $record) => route('ordenes-trabajo.pdf', $record))
                         ->openUrlInNewTab(),
 
@@ -240,6 +241,7 @@ class OrdenesTrabajoRelationManager extends RelationManager
                         ->label('Imprimir OT')
                         ->icon('heroicon-m-printer')
                         ->color('gray')
+                        ->visible(fn (OrdenTrabajo $record) => $record->estaAcusada())
                         ->url(fn (OrdenTrabajo $record) => route('ordenes-trabajo.imprimir', $record))
                         ->openUrlInNewTab(),
 

@@ -76,6 +76,12 @@ class OrdenTrabajo extends Model
         return $this->belongsTo(User::class, 'creado_por');
     }
 
+    public function estaAcusada(): bool
+    {
+        return !empty($this->acuse_recibo_at)
+            || in_array($this->estado_ot, ['acusada', 'en_ejecucion', 'completada', 'reprogramada'], true);
+    }
+
     public static function generarNumeroOt(): string
     {
         $year = now()->year;

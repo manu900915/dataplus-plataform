@@ -258,48 +258,50 @@ class Incidencia extends Model
         return static::SLA_HORAS[$prioridad] ?? 24;
     }
 
+    /**
+     * Checklist estándar de Orden de Trabajo organizado por fases (Antes, Durante y Cierre).
+     */
+    public const CHECKLIST_OT_FASES = [
+        'Antes de comenzar' => [
+            'Materiales disponibles',
+            'Herramientas disponibles',
+            'Equipos comprobados',
+            'Seguridad verificada',
+            'Cliente informado / trabajo aceptado',
+        ],
+        'Durante la ejecución' => [
+            'Instalación según diseño',
+            'Materiales adicionales registrados',
+            'Cambios de diseño',
+            'Pruebas realizadas',
+            'Evidencia fotográfica',
+        ],
+        'Cierre' => [
+            'Puesta en marcha',
+            'Limpieza',
+            'Material sobrante contabilizado',
+            'Herramientas contabilizadas',
+            'Cliente recibe explicación',
+            'Trabajo conforme',
+            'OT cerrada',
+        ],
+    ];
+
     public static function defaultChecklistPorTipo(?string $tipo): array
     {
-        $pasos = match ($tipo) {
-            'CCTV' => [
-                'Verificar alimentación eléctrica y voltaje en cámaras/DVR/NVR',
-                'Revisar estado de discos duros y grabación continua',
-                'Inspeccionar conectores RJ45/BNC, cableado y puertos PoE',
-                'Comprobar acceso remoto por app y respaldo de red',
-                'Validar enfoque, ángulo e iluminación nocturna IR',
-            ],
-            'SACI', 'Alarma' => [
-                'Revisar alimentación principal, batería de respaldo y fusibles',
-                'Probar sensores PIR, magnéticos y perimetrales por zona',
-                'Validar sirena, transmisor y enlace con central/app',
-                'Comprobar registro de eventos y ausencia de falsas alarmas',
-                'Realizar prueba de armado/desarmado con responsable en sitio',
-            ],
-            'Control_Acceso' => [
-                'Verificar alimentación de controladora, cerraduras y fuente',
-                'Probar lectores biométricos / RFID y pulsadores de salida',
-                'Validar sincronización de usuarios/horarios en software',
-                'Comprobar apertura de emergencia y respaldo eléctrico',
-            ],
-            'Redes', 'Gestion_Remota' => [
-                'Verificar enlace WAN/LTE, intensidad de señal y saldo SIM',
-                'Revisar tablas de enrutamiento, túnel VPN y firewall',
-                'Ejecutar pruebas de ping, latencia y pérdida de paquetes',
-                'Validar respaldo de configuración y monitoreo remoto',
-            ],
-            default => [
-                'Inspección física inicial y verificación de alimentación',
-                'Reproducción de la falla y validación de componentes',
-                'Aplicación de corrección / reemplazo de equipo',
-                'Pruebas integrales de funcionamiento con el cliente',
-            ],
-        };
+        $items = [];
+        foreach (static::CHECKLIST_OT_FASES as $fase => $pasos) {
+            foreach ($pasos as $paso) {
+                $items[] = [
+                    'fase' => $fase,
+                    'paso' => $paso,
+                    'completado' => false,
+                    'notas' => '',
+                ];
+            }
+        }
 
-        return array_map(fn (string $paso) => [
-            'paso' => $paso,
-            'completado' => false,
-            'notas' => '',
-        ], $pasos);
+        return $items;
     }
 
     public function registrarDocumento(int $tramo, string $tipoDocumento, string $titulo, ?string $resumen = null, ?string $archivoPath = null, bool $obligatorio = false): IncidenciaDocumento

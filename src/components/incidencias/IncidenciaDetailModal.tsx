@@ -815,25 +815,29 @@ export const IncidenciaDetailModal: React.FC<IncidenciaDetailModalProps> = ({
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => downloadOtPdf(draft, ot)}
-                          title="Descargar Orden de Trabajo en PDF"
-                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 px-2.5 py-1.5 text-[11px] font-bold cursor-pointer"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          PDF
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => printOt(draft, ot)}
-                          title="Imprimir Orden de Trabajo"
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 text-[11px] font-bold cursor-pointer"
-                        >
-                          <Printer className="h-3.5 w-3.5" />
-                          Imprimir
-                        </button>
-                        {!ot.acuse_recibo_at && (
+                        {(Boolean(ot.acuse_recibo_at) ||
+                          ['acusada', 'en_ejecucion', 'completada', 'reprogramada'].includes(ot.estado_ot)) ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => downloadOtPdf(draft, ot)}
+                              title="Descargar Orden de Trabajo en PDF"
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 px-2.5 py-1.5 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              PDF
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => printOt(draft, ot)}
+                              title="Imprimir Orden de Trabajo"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Printer className="h-3.5 w-3.5" />
+                              Imprimir
+                            </button>
+                          </>
+                        ) : (
                           <button
                             type="button"
                             onClick={() => handleAcuseOt(ot.id)}

@@ -196,54 +196,45 @@ export const DOC_TYPE_LABELS: Record<string, string> = {
   propuesta_mejora: 'Propuesta de Mejora',
 };
 
-export function getDefaultChecklist(tipo: IncidentType): ChecklistItem[] {
-  let pasos: string[];
-  switch (tipo) {
-    case 'CCTV':
-      pasos = [
-        'Verificar alimentación y voltaje en cámaras / DVR / NVR',
-        'Revisar discos duros y estado de grabación continua',
-        'Inspeccionar conectores RJ45 / BNC, cableado y puertos PoE',
-        'Validar acceso remoto por app y respaldo de red',
-        'Comprobar enfoque, ángulo e iluminación nocturna IR',
-      ];
-      break;
-    case 'SACI':
-    case 'Alarma':
-      pasos = [
-        'Revisar alimentación principal, batería de respaldo y fusibles',
-        'Probar sensores PIR, magnéticos y perimetrales por zona',
-        'Validar sirena, transmisor y enlace con central/app',
-        'Verificar registro de eventos y ausencia de falsas alarmas',
-        'Prueba de armado / desarmado con responsable en sitio',
-      ];
-      break;
-    case 'Control_Acceso':
-      pasos = [
-        'Verificar alimentación de controladora, cerraduras y fuente',
-        'Probar lectores biométricos / RFID y pulsadores de salida',
-        'Validar sincronización de usuarios/horarios en software',
-        'Comprobar apertura de emergencia y respaldo eléctrico',
-      ];
-      break;
-    case 'Redes':
-    case 'Gestion_Remota':
-      pasos = [
-        'Verificar enlace WAN/LTE, señal y saldo de SIM',
-        'Revisar tablas de enrutamiento, túnel VPN y firewall',
-        'Ejecutar pruebas de ping, latencia y pérdida de paquetes',
-        'Validar respaldo de configuración y monitoreo remoto',
-      ];
-      break;
-    default:
-      pasos = [
-        'Inspección física inicial y alimentación',
-        'Reproducción de la falla',
-        'Aplicación de corrección / reemplazo',
-        'Pruebas integrales con el cliente',
-      ];
-  }
-  return pasos.map((paso) => ({ paso, completado: false, notas: '' }));
+export const OT_CHECKLIST_FASES: Array<{ fase: string; pasos: string[] }> = [
+  {
+    fase: 'Antes de comenzar',
+    pasos: [
+      'Materiales disponibles',
+      'Herramientas disponibles',
+      'Equipos comprobados',
+      'Seguridad verificada',
+      'Cliente informado / trabajo aceptado',
+    ],
+  },
+  {
+    fase: 'Durante la ejecución',
+    pasos: [
+      'Instalación según diseño',
+      'Materiales adicionales registrados',
+      'Cambios de diseño',
+      'Pruebas realizadas',
+      'Evidencia fotográfica',
+    ],
+  },
+  {
+    fase: 'Cierre',
+    pasos: [
+      'Puesta en marcha',
+      'Limpieza',
+      'Material sobrante contabilizado',
+      'Herramientas contabilizadas',
+      'Cliente recibe explicación',
+      'Trabajo conforme',
+      'OT cerrada',
+    ],
+  },
+];
+
+export function getDefaultChecklist(_tipo: IncidentType): ChecklistItem[] {
+  return OT_CHECKLIST_FASES.flatMap((grupo) =>
+    grupo.pasos.map((paso) => ({ paso, completado: false, notas: '' }))
+  );
 }
 
 export function getTramoOfIncidencia(inc: Incidencia): number {

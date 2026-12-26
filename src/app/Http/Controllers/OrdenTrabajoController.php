@@ -39,18 +39,30 @@ class OrdenTrabajoController extends Controller
     }
 
     /**
-     * Descarga la Orden de Trabajo en formato PDF.
+     * Descarga la Orden de Trabajo en formato PDF (solo disponible tras acuse de recibo).
      */
     public function exportarPdf(OrdenTrabajo $ordenTrabajo): Response
     {
+        abort_unless(
+            $ordenTrabajo->estaAcusada(),
+            403,
+            'La Orden de Trabajo debe ser acusada por el especialista o departamento antes de descargarla en PDF.'
+        );
+
         return $this->buildPdf($ordenTrabajo)->download($this->safeFilename($ordenTrabajo));
     }
 
     /**
-     * Abre la Orden de Trabajo en PDF inline lista para imprimir desde el navegador.
+     * Abre la Orden de Trabajo en PDF inline lista para imprimir (solo disponible tras acuse de recibo).
      */
     public function imprimir(OrdenTrabajo $ordenTrabajo): Response
     {
+        abort_unless(
+            $ordenTrabajo->estaAcusada(),
+            403,
+            'La Orden de Trabajo debe ser acusada por el especialista o departamento antes de imprimirla.'
+        );
+
         return $this->buildPdf($ordenTrabajo)->stream($this->safeFilename($ordenTrabajo));
     }
 }

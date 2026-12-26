@@ -5,14 +5,14 @@
     <title>Orden de Trabajo {{ $ot->numero_ot }}</title>
     <style>
         @page {
-            margin: 18mm 14mm 16mm 14mm;
+            margin: 14mm 13mm 14mm 13mm;
         }
 
         body {
             font-family: "DejaVu Sans", Arial, sans-serif;
-            font-size: 9.5px;
+            font-size: 8.8px;
             color: #1e293b;
-            line-height: 1.35;
+            line-height: 1.3;
             margin: 0;
             padding: 0;
         }
@@ -24,52 +24,71 @@
         .muted { color: #64748b; }
         .bold { font-weight: bold; }
 
+        /* Page break */
+        .page-break {
+            page-break-before: always;
+        }
+
         /* Header */
         .header-table {
             width: 100%;
             border-collapse: collapse;
             border-bottom: 2.5px solid #0ea5e9;
-            padding-bottom: 10px;
-            margin-bottom: 12px;
+            padding-bottom: 7px;
+            margin-bottom: 9px;
         }
         .header-logo img {
-            max-height: 46px;
-            max-width: 190px;
+            max-height: 40px;
+            max-width: 175px;
         }
         .brand-title {
-            font-size: 20px;
+            font-size: 18px;
             font-weight: bold;
             color: #0284c7;
             margin: 0;
         }
         .brand-sub {
-            font-size: 8.5px;
+            font-size: 8px;
             color: #64748b;
             margin-top: 2px;
         }
         .ot-box {
             border: 1.5px solid #0f172a;
             background-color: #f8fafc;
-            padding: 8px 10px;
+            padding: 6px 9px;
             text-align: right;
         }
         .ot-box-label {
-            font-size: 8px;
+            font-size: 7.5px;
             text-transform: uppercase;
-            letter-spacing: 0.8px;
+            letter-spacing: 0.7px;
             color: #475569;
             font-weight: bold;
         }
         .ot-box-num {
-            font-size: 14px;
+            font-size: 13px;
             font-weight: bold;
             color: #0f172a;
-            margin: 2px 0;
+            margin: 1px 0;
         }
+
+        /* Compact repeat header for Page 2 */
+        .p2-header {
+            width: 100%;
+            border-collapse: collapse;
+            border-bottom: 2px solid #0ea5e9;
+            margin-bottom: 10px;
+            padding-bottom: 5px;
+        }
+        .p2-header td {
+            padding: 2px 0;
+            font-size: 8.5px;
+        }
+
         .badge {
             display: inline-block;
-            padding: 2px 6px;
-            font-size: 7.5px;
+            padding: 1.5px 5px;
+            font-size: 7px;
             font-weight: bold;
             text-transform: uppercase;
             border-radius: 3px;
@@ -86,28 +105,40 @@
         .section-title {
             background-color: #0f172a;
             color: #ffffff;
-            font-size: 8.5px;
+            font-size: 8px;
             font-weight: bold;
             text-transform: uppercase;
             letter-spacing: 0.6px;
-            padding: 4px 8px;
-            margin-top: 10px;
+            padding: 3.5px 7px;
+            margin-top: 8px;
             margin-bottom: 0;
+        }
+
+        /* Checklist phase header */
+        .phase-row td {
+            background-color: #e0f2fe;
+            color: #075985;
+            font-weight: bold;
+            font-size: 8px;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+            padding: 3px 6px;
+            border: 1px solid #94a3b8;
         }
 
         /* Info grids */
         .info-table {
             width: 100%;
             border-collapse: collapse;
-            margin-bottom: 4px;
+            margin-bottom: 2px;
         }
         .info-table td {
             border: 1px solid #cbd5e1;
-            padding: 4.5px 7px;
+            padding: 3.5px 6px;
             vertical-align: top;
         }
         .field-label {
-            font-size: 7px;
+            font-size: 6.5px;
             text-transform: uppercase;
             color: #64748b;
             font-weight: bold;
@@ -115,7 +146,7 @@
             margin-bottom: 1px;
         }
         .field-val {
-            font-size: 9px;
+            font-size: 8.5px;
             color: #0f172a;
         }
 
@@ -123,9 +154,8 @@
         .text-block {
             border: 1px solid #cbd5e1;
             border-top: none;
-            padding: 6px 8px;
+            padding: 5px 7px;
             background-color: #f8fafc;
-            min-height: 22px;
         }
 
         /* Data tables */
@@ -136,20 +166,25 @@
         .data-table th {
             background-color: #e2e8f0;
             color: #0f172a;
-            font-size: 7.5px;
+            font-size: 7.2px;
             text-transform: uppercase;
             border: 1px solid #94a3b8;
-            padding: 4px 6px;
+            padding: 3.5px 6px;
             text-align: left;
         }
         .data-table td {
             border: 1px solid #cbd5e1;
-            padding: 4px 6px;
-            font-size: 8.5px;
-            vertical-align: top;
+            padding: 3px 6px;
+            font-size: 8.2px;
+            vertical-align: middle;
         }
-        .blank-row td {
-            height: 15px;
+        .checklist-table td {
+            padding: 2.7px 6px;
+            font-size: 8px;
+        }
+        .mat-row td {
+            height: 21px;
+            padding: 3px 6px;
         }
         .checkbox {
             display: inline-block;
@@ -158,15 +193,27 @@
             border: 1px solid #334155;
             text-align: center;
             line-height: 9px;
-            font-size: 8px;
+            font-size: 7.5px;
             font-weight: bold;
+        }
+
+        /* Technical note ruled box */
+        .nota-box {
+            border: 1px solid #cbd5e1;
+            border-top: none;
+            padding: 6px 10px 10px 10px;
+            background-color: #ffffff;
+        }
+        .ruled-line {
+            border-bottom: 1px dotted #94a3b8;
+            height: 19px;
         }
 
         /* Signatures */
         .sig-table {
             width: 100%;
             border-collapse: collapse;
-            margin-top: 14px;
+            margin-top: 16px;
             page-break-inside: avoid;
         }
         .sig-table td {
@@ -181,9 +228,9 @@
         }
         .sig-line {
             border-top: 1px solid #334155;
-            margin-top: 32px;
+            margin-top: 34px;
             padding-top: 3px;
-            font-size: 8px;
+            font-size: 7.8px;
             color: #475569;
             text-align: center;
         }
@@ -191,12 +238,12 @@
         /* Footer */
         .footer {
             position: fixed;
-            bottom: -10mm;
+            bottom: -9mm;
             left: 0;
             right: 0;
             border-top: 1px solid #cbd5e1;
-            padding-top: 4px;
-            font-size: 7.5px;
+            padding-top: 3px;
+            font-size: 7px;
             color: #64748b;
         }
     </style>
@@ -246,8 +293,24 @@
             default   => 'badge-info',
         };
 
-        $checklist = is_array($incidencia?->checklist_intervencion) ? $incidencia->checklist_intervencion : [];
+        $checklistSaved = is_array($incidencia?->checklist_intervencion) ? $incidencia->checklist_intervencion : [];
+        $savedMap = [];
+        foreach ($checklistSaved as $item) {
+            $rawPaso = trim((string) ($item['paso'] ?? ''));
+            $norm = mb_strtolower($rawPaso);
+            if ($norm !== '') {
+                $savedMap[$norm] = [
+                    'completado' => !empty($item['completado']),
+                    'notas' => trim((string) ($item['notas'] ?? '')),
+                ];
+            }
+        }
+
+        $fases = \App\Models\Incidencia::CHECKLIST_OT_FASES;
+
         $materiales = is_array($incidencia?->materiales_usados) ? $incidencia->materiales_usados : [];
+        $minMaterialRows = 14;
+        $blankMatRows = max(0, $minMaterialRows - count($materiales));
 
         $servicioDetalle = 'No especificado';
         if ($incidencia?->servicio) {
@@ -263,7 +326,19 @@
         }
     @endphp
 
-    {{-- Header --}}
+    {{-- Fixed Footer (all pages) --}}
+    <div class="footer">
+        <table class="w-full">
+            <tr>
+                <td>Dataplus S.R.L. · Trazabilidad de Incidencias · {{ $ot->numero_ot }} @if($incidencia) / {{ $incidencia->codigo }} @endif</td>
+                <td class="text-right">Generado el {{ now()->format('d/m/Y H:i') }}</td>
+            </tr>
+        </table>
+    </div>
+
+    {{-- ════════════════════════════════════════════════════════════════ --}}
+    {{-- HOJA 1: DATOS, ASIGNACIÓN, ALCANCE Y CHECKLIST POR FASES        --}}
+    {{-- ════════════════════════════════════════════════════════════════ --}}
     <table class="header-table">
         <tr>
             <td style="width: 58%; vertical-align: middle;">
@@ -278,15 +353,15 @@
             </td>
             <td style="width: 42%; vertical-align: middle;">
                 <div class="ot-box">
-                    <div class="ot-box-label">Orden de Trabajo (OT)</div>
+                    <div class="ot-box-label">Orden de Trabajo (OT) · Hoja 1 de 2</div>
                     <div class="ot-box-num mono">{{ $ot->numero_ot }}</div>
-                    <div style="margin-top: 3px;">
+                    <div style="margin-top: 2px;">
                         <span class="badge {{ $estadoBadgeClass }}">{{ $estadoOtLabel }}</span>
                         @if($ot->es_retroactiva)
                             <span class="badge badge-danger">Retroactiva</span>
                         @endif
                     </div>
-                    <div style="font-size: 7.5px; color: #475569; margin-top: 3px;">
+                    <div style="font-size: 7.2px; color: #475569; margin-top: 2px;">
                         Ticket: <strong class="mono">{{ $incidencia?->codigo ?? 'N/A' }}</strong>
                         · Emitida: {{ $ot->created_at?->format('d/m/Y H:i') ?? now()->format('d/m/Y H:i') }}
                     </div>
@@ -303,7 +378,7 @@
                 <span class="field-label">Cliente</span>
                 <span class="field-val bold">{{ $incidencia?->cliente?->nombre ?? 'N/A' }}</span>
                 @if($incidencia?->cliente?->codigo)
-                    <span class="muted mono" style="font-size: 8px;"> ({{ $incidencia->cliente->codigo }})</span>
+                    <span class="muted mono" style="font-size: 7.5px;"> ({{ $incidencia->cliente->codigo }})</span>
                 @endif
             </td>
             <td style="width: 28%;">
@@ -379,11 +454,11 @@
             </td>
             <td>
                 <span class="field-label">Hora Inicio Visita</span>
-                <span class="field-val mono">{{ $ot->hora_inicio_visita?->format('d/m/Y H:i') ?? '____ / ____ / ____   __:__' }}</span>
+                <span class="field-val mono">{{ $ot->hora_inicio_visita?->format('d/m/Y H:i') ?? '___/___/____  __:__' }}</span>
             </td>
             <td>
                 <span class="field-label">Hora Fin Visita</span>
-                <span class="field-val mono">{{ $ot->hora_fin_visita?->format('d/m/Y H:i') ?? '____ / ____ / ____   __:__' }}</span>
+                <span class="field-val mono">{{ $ot->hora_fin_visita?->format('d/m/Y H:i') ?? '___/___/____  __:__' }}</span>
             </td>
         </tr>
     </table>
@@ -392,71 +467,97 @@
     <div class="section-title">3. Incidencia Reportada, Alcance e Instrucciones Técnicas</div>
     <div class="text-block">
         @if($incidencia)
-            <div style="margin-bottom: 4px;">
+            <div style="margin-bottom: 3px;">
                 <span class="field-label">Asunto del Ticket ({{ $incidencia->codigo }})</span>
                 <span class="bold">{{ $incidencia->titulo }}</span>
                 @if($incidencia->descripcion)
-                    <div style="margin-top: 2px; color: #334155;">{{ $incidencia->descripcion }}</div>
+                    <div style="margin-top: 1px; color: #334155;">{{ $incidencia->descripcion }}</div>
                 @endif
             </div>
         @endif
-        <div style="margin-top: 5px; border-top: 1px dashed #cbd5e1; padding-top: 4px;">
+        <div style="margin-top: 4px; border-top: 1px dashed #cbd5e1; padding-top: 3px;">
             <span class="field-label">Alcance / Instrucciones de esta OT</span>
             <div>{{ $ot->alcance ?: 'Ejecutar diagnóstico/intervención según reporte del ticket.' }}</div>
         </div>
         @if($ot->contexto_equipo)
-            <div style="margin-top: 5px; border-top: 1px dashed #cbd5e1; padding-top: 4px;">
+            <div style="margin-top: 4px; border-top: 1px dashed #cbd5e1; padding-top: 3px;">
                 <span class="field-label">Paquete de Contexto (Historial, Accesos, Planos)</span>
                 <div>{{ $ot->contexto_equipo }}</div>
             </div>
         @endif
     </div>
 
-    {{-- 4. Checklist de Intervención --}}
-    <div class="section-title">4. Checklist de Intervención en Sitio</div>
-    <table class="data-table">
+    {{-- 4. Checklist de Intervención (3 Fases) --}}
+    <div class="section-title">4. Checklist de Intervención</div>
+    <table class="data-table checklist-table">
         <thead>
             <tr>
                 <th style="width: 7%;" class="text-center">OK</th>
-                <th style="width: 63%;">Paso / Verificación</th>
-                <th style="width: 30%;">Observación</th>
+                <th style="width: 55%;">Punto de Verificación</th>
+                <th style="width: 38%;">Observaciones</th>
             </tr>
         </thead>
         <tbody>
-            @forelse($checklist as $item)
-                <tr>
-                    <td class="text-center">
-                        <span class="checkbox">{{ !empty($item['completado']) ? 'X' : '' }}</span>
-                    </td>
-                    <td>{{ $item['paso'] ?? 'Verificación' }}</td>
-                    <td>{{ $item['notas'] ?? '' }}</td>
+            @foreach($fases as $nombreFase => $pasosFase)
+                <tr class="phase-row">
+                    <td colspan="3">{{ $nombreFase }}</td>
                 </tr>
-            @empty
-                @for($i = 0; $i < 4; $i++)
-                    <tr class="blank-row">
-                        <td class="text-center"><span class="checkbox"></span></td>
-                        <td></td>
-                        <td></td>
+                @foreach($pasosFase as $pasoLabel)
+                    @php
+                        $match = $savedMap[mb_strtolower($pasoLabel)] ?? null;
+                        $hecho = $match['completado'] ?? false;
+                        $nota = $match['notas'] ?? '';
+                    @endphp
+                    <tr>
+                        <td class="text-center">
+                            <span class="checkbox">{{ $hecho ? 'X' : '' }}</span>
+                        </td>
+                        <td>{{ $pasoLabel }}</td>
+                        <td>{{ $nota }}</td>
                     </tr>
-                @endfor
-            @endforelse
+                @endforeach
+            @endforeach
         </tbody>
     </table>
 
-    {{-- 5. Materiales y Repuestos --}}
-    <div class="section-title">5. Registro de Materiales y Repuestos Utilizados</div>
+    {{-- ════════════════════════════════════════════════════════════════ --}}
+    {{-- HOJA 2: MATERIALES, RESULTADO, NOTA TÉCNICA Y FIRMAS            --}}
+    {{-- ════════════════════════════════════════════════════════════════ --}}
+    <div class="page-break"></div>
+
+    <table class="p2-header">
+        <tr>
+            <td>
+                <strong style="color: #0284c7; font-size: 11px;">Dataplus S.R.L.</strong>
+                &nbsp;·&nbsp; Orden de Trabajo <strong class="mono">{{ $ot->numero_ot }}</strong>
+                @if($incidencia)
+                    &nbsp;·&nbsp; Ticket <strong class="mono">{{ $incidencia->codigo }}</strong>
+                @endif
+                &nbsp;·&nbsp; Cliente: <strong>{{ $incidencia?->cliente?->nombre ?? 'N/A' }}</strong>
+            </td>
+            <td class="text-right muted bold" style="text-transform: uppercase; font-size: 7.5px;">
+                Hoja 2 de 2
+            </td>
+        </tr>
+    </table>
+
+    {{-- 5. Registro de Materiales y Repuestos Utilizados --}}
+    <div class="section-title" style="margin-top: 2px;">5. Registro de Materiales y Repuestos Utilizados</div>
     <table class="data-table">
         <thead>
             <tr>
-                <th style="width: 48%;">Descripción / Repuesto</th>
+                <th style="width: 6%;" class="text-center">#</th>
+                <th style="width: 44%;">Descripción / Material / Repuesto</th>
                 <th style="width: 24%;">Serial / Código</th>
-                <th style="width: 12%;" class="text-center">Cant.</th>
-                <th style="width: 16%;" class="text-right">Costo Unit.</th>
+                <th style="width: 11%;" class="text-center">Cant.</th>
+                <th style="width: 15%;" class="text-right">Costo Unit.</th>
             </tr>
         </thead>
         <tbody>
-            @forelse($materiales as $mat)
-                <tr>
+            @php $rowNum = 1; @endphp
+            @foreach($materiales as $mat)
+                <tr class="mat-row">
+                    <td class="text-center muted mono">{{ $rowNum++ }}</td>
                     <td>{{ $mat['nombre'] ?? $mat['descripcion'] ?? 'Material' }}</td>
                     <td class="mono">{{ $mat['serial'] ?? '—' }}</td>
                     <td class="text-center mono">{{ $mat['cantidad'] ?? 1 }}</td>
@@ -464,16 +565,16 @@
                         {{ isset($mat['costo_unitario']) ? number_format((float) $mat['costo_unitario'], 2) : '—' }}
                     </td>
                 </tr>
-            @empty
-                @for($i = 0; $i < 3; $i++)
-                    <tr class="blank-row">
-                        <td></td>
-                        <td></td>
-                        <td></td>
-                        <td></td>
-                    </tr>
-                @endfor
-            @endforelse
+            @endforeach
+            @for($i = 0; $i < $blankMatRows; $i++)
+                <tr class="mat-row">
+                    <td class="text-center muted mono">{{ $rowNum++ }}</td>
+                    <td></td>
+                    <td></td>
+                    <td></td>
+                    <td></td>
+                </tr>
+            @endfor
         </tbody>
     </table>
 
@@ -508,15 +609,18 @@
                     </tr>
                 @endif
             </table>
-        @else
-            <div style="border-bottom: 1px dotted #94a3b8; height: 14px; margin-top: 2px;">
-                <span class="muted" style="font-size: 7.5px;">Observaciones técnicas / plan de acción:</span>
-            </div>
-            <div style="border-bottom: 1px dotted #94a3b8; height: 14px;"></div>
         @endif
     </div>
 
-    {{-- 7. Firmas y Conformidad --}}
+    {{-- 7. Nota del responsable técnico --}}
+    <div class="section-title">7. Nota del Responsable Técnico</div>
+    <div class="nota-box">
+        @for($l = 0; $l < 6; $l++)
+            <div class="ruled-line"></div>
+        @endfor
+    </div>
+
+    {{-- 8. Firmas y Conformidad --}}
     <table class="sig-table">
         <tr>
             <td>
@@ -542,15 +646,5 @@
             </td>
         </tr>
     </table>
-
-    {{-- Footer --}}
-    <div class="footer">
-        <table class="w-full">
-            <tr>
-                <td>Dataplus S.R.L. · Trazabilidad de Incidencias · {{ $ot->numero_ot }} @if($incidencia) / {{ $incidencia->codigo }} @endif</td>
-                <td class="text-right">Generado el {{ now()->format('d/m/Y H:i') }}</td>
-            </tr>
-        </table>
-    </div>
 </body>
 </html>

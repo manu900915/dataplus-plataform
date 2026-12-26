@@ -1136,14 +1136,14 @@ class IncidenciaResource extends Resource
                             ->send();
                     }),
 
-                // ─── Descarga e Impresión directa de la última OT ───
+                // ─── Descarga e Impresión directa de la última OT acusada ───
                 Tables\Actions\Action::make('descargar_ultima_ot_pdf')
                     ->label('Descargar OT (PDF)')
                     ->icon('heroicon-m-arrow-down-tray')
                     ->color('success')
-                    ->visible(fn (Incidencia $record) => $record->ordenesTrabajo->isNotEmpty())
+                    ->visible(fn (Incidencia $record) => $record->ordenesTrabajo->contains(fn ($ot) => $ot->estaAcusada()))
                     ->url(function (Incidencia $record) {
-                        $ot = $record->ordenesTrabajo->sortByDesc('id')->first();
+                        $ot = $record->ordenesTrabajo->filter(fn ($o) => $o->estaAcusada())->sortByDesc('id')->first();
                         return $ot ? route('ordenes-trabajo.pdf', $ot) : null;
                     })
                     ->openUrlInNewTab(),
@@ -1152,9 +1152,9 @@ class IncidenciaResource extends Resource
                     ->label('Imprimir OT')
                     ->icon('heroicon-m-printer')
                     ->color('gray')
-                    ->visible(fn (Incidencia $record) => $record->ordenesTrabajo->isNotEmpty())
+                    ->visible(fn (Incidencia $record) => $record->ordenesTrabajo->contains(fn ($ot) => $ot->estaAcusada()))
                     ->url(function (Incidencia $record) {
-                        $ot = $record->ordenesTrabajo->sortByDesc('id')->first();
+                        $ot = $record->ordenesTrabajo->filter(fn ($o) => $o->estaAcusada())->sortByDesc('id')->first();
                         return $ot ? route('ordenes-trabajo.imprimir', $ot) : null;
                     })
                     ->openUrlInNewTab(),
