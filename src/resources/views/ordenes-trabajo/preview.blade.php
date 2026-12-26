@@ -1,3 +1,78 @@
+@php
+    $acusada = $ot->estaAcusada();
+
+    $logoPath = public_path('images/logo-dataplus.png');
+    $logoBase64 = file_exists($logoPath) ? base64_encode(file_get_contents($logoPath)) : null;
+
+    $tipoOtLabel = match ($ot->tipo_ot) {
+        'diagnostico'    => 'Diagnóstico (Soporte I+D)',
+        'campo'          => 'Intervención en Campo',
+        'reprogramacion' => 'Reprogramación / Escalamiento',
+        'retroactiva'    => 'Retroactiva (Vía Directa)',
+        default          => ucfirst((string) $ot->tipo_ot),
+    };
+
+    $estadoOtLabel = match ($ot->estado_ot) {
+        'emitida'      => 'Emitida (Por Acusar)',
+        'acusada'      => 'Acusada por Dpto.',
+        'en_ejecucion' => 'En Ejecución',
+        'completada'   => 'Completada',
+        'reprogramada' => 'Reprogramada',
+        'cancelada'    => 'Cancelada',
+        default        => ucfirst((string) $ot->estado_ot),
+    };
+
+    $estadoBadgeClass = match ($ot->estado_ot) {
+        'completada'   => 'badge-success',
+        'reprogramada' => 'badge-warning',
+        'cancelada'    => 'badge-danger',
+        'acusada', 'en_ejecucion' => 'badge-info',
+        default        => '',
+    };
+
+    $deptoLabel = $ot->departamento_destino === 'Soporte_ID'
+        ? 'Soporte I+D'
+        : 'Operación e Instalaciones';
+
+    $prioridadLabel = $incidencia
+        ? (\App\Models\Incidencia::PRIORIDAD_LABELS[$incidencia->prioridad] ?? $incidencia->prioridad)
+        : 'N/A';
+
+    $prioridadBadge = match ($incidencia?->prioridad) {
+        'Critica' => 'badge-danger',
+        'Alta'    => 'badge-warning',
+        default   => 'badge-info',
+    };
+
+    $checklistSaved = is_array($incidencia?->checklist_intervencion) ? $incidencia->checklist_intervencion : [];
+    $savedMap = [];
+    foreach ($checklistSaved as $item) {
+        $norm = mb_strtolower(trim((string) ($item['paso'] ?? '')));
+        if ($norm !== '') {
+            $savedMap[$norm] = [
+                'completado' => !empty($item['completado']),
+                'notas' => trim((string) ($item['notas'] ?? '')),
+            ];
+        }
+    }
+
+    $fases = \App\Models\Incidencia::CHECKLIST_OT_FASES;
+    $materiales = is_array($incidencia?->materiales_usados) ? $incidencia->materiales_usados : [];
+    $blankMatRows = max(0, 14 - count($materiales));
+
+    $servicioDetalle = 'No especificado';
+    if ($incidencia?->servicio) {
+        $serv = $incidencia->servicio;
+        $servicioDetalle = match ($serv->tipo) {
+            'CCTV'           => 'CCTV · ' . ($serv->cctv_marca ?? 'DVR/NVR') . ($serv->cctv_canales ? " ({$serv->cctv_canales} CH)" : ''),
+            'SACI'           => 'SACI · ' . ($serv->saci_marca ?? 'Alarma') . ($serv->saci_solucion ? " ({$serv->saci_solucion})" : ''),
+            'Gestion_Remota' => 'Gestión Remota · ' . ($serv->gr_tipo_solucion ?? 'Router'),
+            default          => (string) $serv->tipo,
+        };
+    } elseif ($incidencia?->tipo) {
+        $servicioDetalle = str_replace('_', ' ', (string) $incidencia->tipo);
+    }
+@endphp
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -192,82 +267,6 @@
     </style>
 </head>
 <body>
-    @php
-        $acusada = $ot->estaAcusada();
-
-        $logoPath = public_path('images/logo-dataplus.png');
-        $logoBase64 = file_exists($logoPath) ? base64_encode(file_get_contents($logoPath)) : null;
-
-        $tipoOtLabel = match ($ot->tipo_ot) {
-            'diagnostico'    => 'Diagnóstico (Soporte I+D)',
-            'campo'          => 'Intervención en Campo',
-            'reprogramacion' => 'Reprogramación / Escalamiento',
-            'retroactiva'    => 'Retroactiva (Vía Directa)',
-            default          => ucfirst((string) $ot->tipo_ot),
-        };
-
-        $estadoOtLabel = match ($ot->estado_ot) {
-            'emitida'      => 'Emitida (Por Acusar)',
-            'acusada'      => 'Acusada por Dpto.',
-            'en_ejecucion' => 'En Ejecución',
-            'completada'   => 'Completada',
-            'reprogramada' => 'Reprogramada',
-            'cancelada'    => 'Cancelada',
-            default        => ucfirst((string) $ot->estado_ot),
-        };
-
-        $estadoBadgeClass = match ($ot->estado_ot) {
-            'completada'   => 'badge-success',
-            'reprogramada' => 'badge-warning',
-            'cancelada'    => 'badge-danger',
-            'acusada', 'en_ejecucion' => 'badge-info',
-            default        => '',
-        };
-
-        $deptoLabel = $ot->departamento_destino === 'Soporte_ID'
-            ? 'Soporte I+D'
-            : 'Operación e Instalaciones';
-
-        $prioridadLabel = $incidencia
-            ? (\App\Models\Incidencia::PRIORIDAD_LABELS[$incidencia->prioridad] ?? $incidencia->prioridad)
-            : 'N/A';
-
-        $prioridadBadge = match ($incidencia?->prioridad) {
-            'Critica' => 'badge-danger',
-            'Alta'    => 'badge-warning',
-            default   => 'badge-info',
-        };
-
-        $checklistSaved = is_array($incidencia?->checklist_intervencion) ? $incidencia->checklist_intervencion : [];
-        $savedMap = [];
-        foreach ($checklistSaved as $item) {
-            $norm = mb_strtolower(trim((string) ($item['paso'] ?? '')));
-            if ($norm !== '') {
-                $savedMap[$norm] = [
-                    'completado' => !empty($item['completado']),
-                    'notas' => trim((string) ($item['notas'] ?? '')),
-                ];
-            }
-        }
-
-        $fases = \App\Models\Incidencia::CHECKLIST_OT_FASES;
-        $materiales = is_array($incidencia?->materiales_usados) ? $incidencia->materiales_usados : [];
-        $blankMatRows = max(0, 14 - count($materiales));
-
-        $servicioDetalle = 'No especificado';
-        if ($incidencia?->servicio) {
-            $serv = $incidencia->servicio;
-            $servicioDetalle = match ($serv->tipo) {
-                'CCTV'           => 'CCTV · ' . ($serv->cctv_marca ?? 'DVR/NVR') . ($serv->cctv_canales ? " ({$serv->cctv_canales} CH)" : ''),
-                'SACI'           => 'SACI · ' . ($serv->saci_marca ?? 'Alarma') . ($serv->saci_solucion ? " ({$serv->saci_solucion})" : ''),
-                'Gestion_Remota' => 'Gestión Remota · ' . ($serv->gr_tipo_solucion ?? 'Router'),
-                default          => (string) $serv->tipo,
-            };
-        } elseif ($incidencia?->tipo) {
-            $servicioDetalle = str_replace('_', ' ', (string) $incidencia->tipo);
-        }
-    @endphp
-
     <div class="no-print-msg">
         Esta Orden de Trabajo ({{ $ot->numero_ot }}) aún no ha sido acusada por el especialista o departamento. No se permite imprimir ni descargar en PDF.
     </div>
