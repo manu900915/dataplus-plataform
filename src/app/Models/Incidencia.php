@@ -26,15 +26,15 @@ class Incidencia extends Model
     ];
 
     public const ESTADO_LABELS = [
-        'Registro_Diferido'   => '0. Aviso Vía Directa (≤24h)',
-        'Pendiente'           => '1. Triaje (Centro Gestión)',
-        'Asignada'            => '2. Distribución / OT Emitida',
-        'En_Diagnostico'      => '3. Diagnóstico (Soporte I+D)',
-        'En_Progreso'         => '4. Intervención en Campo',
-        'En_Espera'           => '4. Escalamiento / Reprogramada',
-        'Resuelta'            => '5. Culminada (Por Revisar)',
-        'Revisada_Supervisor' => '5. VºBº Supervisor (Por Cerrar)',
-        'Cerrada'             => '6. Cerrada / Análisis Post-Incidente',
+        'Registro_Diferido'   => 'Vía Directa (≤24h)',
+        'Pendiente'           => 'Sin Asignar',
+        'Asignada'            => 'Asignada',
+        'En_Diagnostico'      => 'Diagnóstico Técnico',
+        'En_Progreso'         => 'Intervención en Campo',
+        'En_Espera'           => 'Reprogramada / En Espera',
+        'Resuelta'            => 'Culminada (Por Revisar)',
+        'Revisada_Supervisor' => 'VºBº Supervisor (Por Cerrar)',
+        'Cerrada'             => 'Cerrada / Análisis Post-Incidente',
         'Cancelada'           => 'Cancelada',
     ];
 
@@ -42,6 +42,18 @@ class Incidencia extends Model
         'Centro_Gestion'          => 'Centro de Gestión',
         'Soporte_ID'              => 'Soporte I+D',
         'Operacion_Instalaciones' => 'Operación e Instalaciones',
+    ];
+
+    public const NIVEL_3_LABELS = [
+        'Inversiones'            => 'Inversiones',
+        'Desarrollo_Tecnologico' => 'Desarrollo Tecnológico',
+        'Ambos'                  => 'Inversiones y Desarrollo Tecnológico',
+    ];
+
+    public const SATISFACCION_REMOTA_LABELS = [
+        'pendiente'    => 'Pendiente',
+        'satisfecho'   => 'Satisfecho (Con evidencia)',
+        'insatisfecho' => 'No satisfecho (Requiere campo)',
     ];
 
     protected $fillable = [
@@ -62,7 +74,7 @@ class Incidencia extends Model
         'titulo',
         'descripcion',
         'evidencias_entrada',
-        // Tramo 3 - Diagnóstico I+D
+        // Asignación y Diagnóstico Técnico
         'diagnostico',
         'diagnostico_pruebas_logs',
         'diagnostico_causa_preliminar',
@@ -72,8 +84,12 @@ class Incidencia extends Model
         'diagnostico_fecha',
         'diagnostico_por',
         'requiere_visita_campo',
+        'satisfaccion_remota_estado',
+        'satisfaccion_remota_evidencia',
+        'satisfaccion_remota_notas',
         // Asignación y revisión
         'tecnico_id',
+        'tecnicos_convocados',
         'brigada_id',
         'revisado_por',
         'fecha_revision_supervisor',
@@ -93,7 +109,7 @@ class Incidencia extends Model
         'fecha_limite',
         'fecha_resolucion',
         'fecha_cierre',
-        // Tramo 4 - Campo
+        // Intervención en Campo
         'solucion',
         'checklist_intervencion',
         'materiales_usados',
@@ -108,8 +124,12 @@ class Incidencia extends Model
         'acta_conformidad_notas',
         'acta_conformidad_archivo',
         'resuelta_primera_visita',
+        'requiere_segunda_intervencion',
+        'escalada_nivel_3',
+        'nivel_3_departamento',
+        'nivel_3_notas',
         'visitas_count',
-        // Tramo 5 - Cierre, tiempos y costes
+        // Cierre, tiempos y costes
         'causa_raiz_definitiva',
         'observaciones_cierre_comercial',
         'confirmacion_cliente_via',
@@ -124,12 +144,13 @@ class Incidencia extends Model
         'horas_centro_gestion',
         'horas_soporte_id',
         'horas_operaciones',
-        // Tramo 6 - Post-mortem y mejora
+        // Análisis Post-Incidente y Base de Conocimiento
         'postmortem_completado',
         'leccion_aprendida',
         'accion_correctiva',
         'postmortem_responsable_id',
         'actualizo_base_conocimiento',
+        'kb_origen_incidencia_id',
         'kb_titulo',
         'kb_procedimiento',
         'es_reincidente',
@@ -159,6 +180,7 @@ class Incidencia extends Model
         'proximo_mantenimiento' => 'date',
         'postmortem_fecha' => 'datetime',
         'evidencias_entrada' => 'array',
+        'tecnicos_convocados' => 'array',
         'checklist_intervencion' => 'array',
         'materiales_usados' => 'array',
         'fotos_antes' => 'array',
@@ -168,9 +190,12 @@ class Incidencia extends Model
         'requiere_repuestos' => 'boolean',
         'conformidad_cliente' => 'boolean',
         'resuelta_primera_visita' => 'boolean',
+        'requiere_segunda_intervencion' => 'boolean',
+        'escalada_nivel_3' => 'boolean',
         'es_retroactiva' => 'boolean',
         'postmortem_completado' => 'boolean',
         'actualizo_base_conocimiento' => 'boolean',
+        'kb_origen_incidencia_id' => 'integer',
         'es_reincidente' => 'boolean',
         'visitas_count' => 'integer',
         'tiempo_estimado_horas' => 'decimal:2',
@@ -233,6 +258,11 @@ class Incidencia extends Model
         return $this->belongsTo(User::class, 'postmortem_responsable_id');
     }
 
+    public function kbOrigen(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'kb_origen_incidencia_id');
+    }
+
     public function creador(): BelongsTo
     {
         return $this->belongsTo(User::class, 'creado_por');
@@ -256,6 +286,46 @@ class Incidencia extends Model
     public static function slaHorasPorPrioridad(?string $prioridad): int
     {
         return static::SLA_HORAS[$prioridad] ?? 24;
+    }
+
+    /**
+     * Devuelve los IDs normalizados de técnicos convocados adicionales.
+     */
+    public function getTecnicosConvocadosIdsAttribute(): array
+    {
+        $raw = $this->tecnicos_convocados;
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        return array_values(array_unique(array_filter(array_map('intval', $raw), fn ($id) => $id > 0)));
+    }
+
+    /**
+     * Determina si el usuario forma parte de los técnicos convocados adicionales.
+     */
+    public function estaConvocado(?User $user): bool
+    {
+        if (!$user) {
+            return false;
+        }
+
+        return in_array((int) $user->id, $this->tecnicos_convocados_ids, true);
+    }
+
+    /**
+     * Campos a limpiar cuando la incidencia vuelve a "Sin Asignar" desde Kanban/Flujo.
+     */
+    public static function camposResetSinAsignar(): array
+    {
+        return [
+            'tecnico_id' => null,
+            'tecnicos_convocados' => null,
+            'brigada_id' => null,
+            'departamento_asignado' => null,
+            'fecha_asignacion' => null,
+            'fecha_limite' => null,
+        ];
     }
 
     /**
@@ -319,7 +389,7 @@ class Incidencia extends Model
 
     public function fueAceptadaPorTecnico(): bool
     {
-        if (!empty($this->tecnico_id)) {
+        if (!empty($this->tecnico_id) || !empty($this->tecnicos_convocados_ids)) {
             return true;
         }
 
@@ -339,6 +409,106 @@ class Incidencia extends Model
             ->exists();
     }
 
+    // ─── Validadores de progreso para el asistente (wizard) ───
+    public function tieneEntradaCompleta(): bool
+    {
+        return !empty($this->canal_entrada)
+            && !empty($this->cliente_id)
+            && !empty(trim((string) $this->ventana_horaria))
+            && !empty($this->tipo)
+            && !empty($this->prioridad)
+            && !empty(trim((string) $this->titulo))
+            && !empty(trim((string) $this->descripcion));
+    }
+
+    public function tieneAsignacionCompleta(): bool
+    {
+        return !empty(trim((string) $this->diagnostico))
+            && !empty(trim((string) $this->propuesta_solucion))
+            && ((float) ($this->tiempo_estimado_horas ?? 0)) > 0;
+    }
+
+    public function tieneCampoHabilitado(): bool
+    {
+        return (bool) $this->requiere_visita_campo
+            || in_array($this->estado, ['En_Progreso', 'En_Espera', 'Resuelta', 'Revisada_Supervisor', 'Cerrada'], true);
+    }
+
+    public function tieneCierreHabilitado(): bool
+    {
+        return $this->tieneAsignacionCompleta()
+            || in_array($this->estado, ['En_Diagnostico', 'En_Progreso', 'En_Espera', 'Resuelta', 'Revisada_Supervisor', 'Cerrada'], true);
+    }
+
+    public function tieneCierreTecnicoCompleto(): bool
+    {
+        return !empty(trim((string) $this->causa_raiz_definitiva))
+            && !empty(trim((string) $this->solucion))
+            && !empty($this->fecha_resolucion);
+    }
+
+    public function tieneCierreComercialCompleto(): bool
+    {
+        return $this->monto_facturado !== null
+            && !empty(trim((string) $this->observaciones_cierre_comercial))
+            && (bool) $this->conformidad_cliente === true
+            && !empty($this->confirmacion_cliente_via);
+    }
+
+    public function tieneCierreSupervisorCompleto(): bool
+    {
+        return !empty(trim((string) $this->notas_supervisor));
+    }
+
+    /**
+     * Calcula automáticamente las horas por área a partir de las intervenciones registradas.
+     */
+    public function calcularHorasAutomaticas(): array
+    {
+        // Horas Centro de Gestión / Entrada
+        $inicioCg = $this->fecha_via_directa ?? $this->fecha_reporte ?? $this->created_at;
+        $finCg = $this->formalizado_en_cg_at ?? $this->fecha_asignacion;
+        $horasCg = 0.0;
+        if ($inicioCg && $finCg && $finCg->gt($inicioCg)) {
+            $horasCg = round(min(24, max(0.25, $inicioCg->diffInMinutes($finCg) / 60)), 2);
+        } elseif ($this->formalizado_en_cg_at || $this->fecha_reporte) {
+            $horasCg = 0.25;
+        }
+
+        // Horas Soporte I+D / Diagnóstico
+        $horasId = max(0.0, (float) ($this->tiempo_estimado_horas ?? 0));
+        $ots = $this->relationLoaded('ordenesTrabajo') ? $this->ordenesTrabajo : $this->ordenesTrabajo()->get();
+        $sumaOtDiag = 0.0;
+        $sumaOtCampo = 0.0;
+        foreach ($ots as $ot) {
+            if ($ot->hora_inicio_visita && $ot->hora_fin_visita && $ot->hora_fin_visita->gt($ot->hora_inicio_visita)) {
+                $dur = $ot->hora_inicio_visita->diffInMinutes($ot->hora_fin_visita) / 60;
+                if ($ot->tipo_ot === 'diagnostico') {
+                    $sumaOtDiag += $dur;
+                } else {
+                    $sumaOtCampo += $dur;
+                }
+            }
+        }
+        if ($sumaOtDiag > $horasId) {
+            $horasId = $sumaOtDiag;
+        }
+        $horasId = round($horasId, 2);
+
+        // Horas Operaciones / Campo
+        $horasOps = $sumaOtCampo;
+        if ($horasOps <= 0 && $this->requiere_visita_campo && $this->fecha_inicio_trabajo && $this->fecha_resolucion && $this->fecha_resolucion->gt($this->fecha_inicio_trabajo)) {
+            $horasOps = $this->fecha_inicio_trabajo->diffInMinutes($this->fecha_resolucion) / 60;
+        }
+        $horasOps = round(max(0.0, $horasOps), 2);
+
+        return [
+            'horas_centro_gestion' => $horasCg,
+            'horas_soporte_id' => $horasId,
+            'horas_operaciones' => $horasOps,
+        ];
+    }
+
     public function getTramoActualAttribute(): int
     {
         if ($this->postmortem_completado) {
@@ -354,6 +524,11 @@ class Incidencia extends Model
             'Cerrada' => 6,
             default => 1,
         };
+    }
+
+    public function getEtapaLabelAttribute(): string
+    {
+        return static::ESTADO_LABELS[$this->estado] ?? (string) $this->estado;
     }
 
     public function getPrioridadEtiquetaAttribute(): string
@@ -405,7 +580,7 @@ class Incidencia extends Model
      */
     public function getEstaVencidaAttribute(): bool
     {
-        if (in_array($this->estado, ['Resuelta', 'Revisada_Supervisor', 'Cerrada', 'Cancelada'], true)) {
+        if (in_array($this->estado, ['Pendiente', 'Resuelta', 'Revisada_Supervisor', 'Cerrada', 'Cancelada'], true)) {
             return false;
         }
 
@@ -414,7 +589,7 @@ class Incidencia extends Model
 
     public function getHorasRestantesAttribute(): ?int
     {
-        if (!$this->fecha_limite || in_array($this->estado, ['Resuelta', 'Revisada_Supervisor', 'Cerrada', 'Cancelada'], true)) {
+        if (!$this->fecha_limite || in_array($this->estado, ['Pendiente', 'Resuelta', 'Revisada_Supervisor', 'Cerrada', 'Cancelada'], true)) {
             return null;
         }
 
@@ -514,6 +689,10 @@ class Incidencia extends Model
                 $incidencia->fecha_reporte = now();
             }
 
+            if (empty(trim((string) $incidencia->ventana_horaria))) {
+                $incidencia->ventana_horaria = '09:00';
+            }
+
             if (empty($incidencia->canal_entrada)) {
                 $incidencia->canal_entrada = 'formal';
             }
@@ -551,18 +730,23 @@ class Incidencia extends Model
                 }
             }
 
-            // Asignación por defecto de departamento según matriz de clasificación
-            if (empty($incidencia->departamento_asignado)) {
-                $incidencia->departamento_asignado = $incidencia->requiere_diagnostico_previo
-                    ? 'Soporte_ID'
-                    : ($incidencia->estado === 'Registro_Diferido' ? 'Centro_Gestion' : 'Operacion_Instalaciones');
-            }
+            // Solo asignar departamento y SLA si NO quedó en "Sin Asignar" sin técnico
+            if ($incidencia->estado !== 'Pendiente' || !empty($incidencia->tecnico_id)) {
+                if (empty($incidencia->departamento_asignado)) {
+                    $incidencia->departamento_asignado = $incidencia->requiere_diagnostico_previo
+                        ? 'Soporte_ID'
+                        : ($incidencia->estado === 'Registro_Diferido' ? 'Centro_Gestion' : 'Operacion_Instalaciones');
+                }
 
-            // SLA exacto según criticidad P1–P4 (1h / 4h / 24h / 72h)
-            if (empty($incidencia->fecha_limite)) {
-                $horas = static::slaHorasPorPrioridad($incidencia->prioridad);
-                $base = $incidencia->fecha_reporte ?? now();
-                $incidencia->fecha_limite = $base->copy()->addHours($horas);
+                if (empty($incidencia->fecha_limite)) {
+                    $horas = static::slaHorasPorPrioridad($incidencia->prioridad);
+                    $base = $incidencia->fecha_reporte ?? now();
+                    $incidencia->fecha_limite = $base->copy()->addHours($horas);
+                }
+            } else {
+                $incidencia->departamento_asignado = null;
+                $incidencia->fecha_asignacion = null;
+                $incidencia->fecha_limite = null;
             }
 
             // Checklist inicial por servicio si no se proporcionó
@@ -577,9 +761,9 @@ class Incidencia extends Model
                     $incidencia->registrarDocumento(
                         0,
                         'notificacion_via_directa',
-                        'Aviso rápido · Vía directa del dueño',
+                        'Aviso rápido · Vía Directa',
                         'Recibido el ' . ($incidencia->fecha_via_directa?->format('d/m/Y H:i') ?? now()->format('d/m/Y H:i'))
-                        . '. Plazo de formalización en Centro de Gestión: '
+                        . '. Plazo de formalización: '
                         . ($incidencia->limite_formalizacion_at?->format('d/m/Y H:i') ?? '≤24h'),
                         null,
                         true
@@ -589,7 +773,7 @@ class Incidencia extends Model
                         1,
                         'ticket',
                         "Ticket formal {$incidencia->codigo}",
-                        "Abierto en Centro de Gestión · Prioridad " . ($incidencia->prioridad_etiqueta) . " · Servicio {$incidencia->tipo}.",
+                        "Abierto en Entrada · Prioridad {$incidencia->prioridad_etiqueta} · Servicio {$incidencia->tipo}.",
                         null,
                         true
                     );
@@ -600,12 +784,83 @@ class Incidencia extends Model
         });
 
         static::updating(function (Incidencia $incidencia) {
-            if ($incidencia->isDirty('tecnico_id') && $incidencia->tecnico_id) {
-                if (!$incidencia->fecha_asignacion) {
-                    $incidencia->fecha_asignacion = now();
+            $pasandoASinAsignar = $incidencia->isDirty('estado')
+                && $incidencia->estado === 'Pendiente'
+                && $incidencia->getOriginal('estado') !== 'Pendiente'
+                && !($incidencia->isDirty('tecnico_id') && $incidencia->tecnico_id);
+
+            if ($pasandoASinAsignar) {
+                foreach (static::camposResetSinAsignar() as $col => $val) {
+                    $incidencia->{$col} = $val;
                 }
-                if ($incidencia->estado === 'Pendiente') {
-                    $incidencia->estado = 'Asignada';
+            } else {
+                // Si se asigna técnico o se completan datos de Asignación, calcular fechas/SLA automáticamente
+                if ($incidencia->isDirty('tecnico_id') && $incidencia->tecnico_id) {
+                    if (!$incidencia->fecha_asignacion) {
+                        $incidencia->fecha_asignacion = now();
+                    }
+                    if (!$incidencia->fecha_limite) {
+                        $incidencia->fecha_limite = now()->addHours(static::slaHorasPorPrioridad($incidencia->prioridad));
+                    }
+                    if ($incidencia->estado === 'Pendiente') {
+                        $incidencia->estado = 'Asignada';
+                    }
+                }
+
+                // Auto-avance desde Vía Directa / Sin Asignar / Asignada cuando Asignación está completa
+                if (
+                    $incidencia->isDirty(['diagnostico', 'propuesta_solucion', 'tiempo_estimado_horas', 'requiere_visita_campo'])
+                    && $incidencia->tieneAsignacionCompleta()
+                    && in_array($incidencia->estado, ['Registro_Diferido', 'Pendiente', 'Asignada'], true)
+                ) {
+                    if (!$incidencia->fecha_asignacion) {
+                        $incidencia->fecha_asignacion = now();
+                    }
+                    if (!$incidencia->fecha_limite) {
+                        $incidencia->fecha_limite = now()->addHours(static::slaHorasPorPrioridad($incidencia->prioridad));
+                    }
+                    if (!$incidencia->diagnostico_fecha) {
+                        $incidencia->diagnostico_fecha = now();
+                        $incidencia->diagnostico_por = $incidencia->diagnostico_por ?: auth()->id();
+                    }
+                    $incidencia->estado = $incidencia->requiere_visita_campo ? 'En_Progreso' : 'En_Diagnostico';
+                    if (empty($incidencia->departamento_asignado)) {
+                        $incidencia->departamento_asignado = $incidencia->requiere_visita_campo ? 'Operacion_Instalaciones' : 'Soporte_ID';
+                    }
+                } elseif (
+                    $incidencia->isDirty('requiere_visita_campo')
+                    && $incidencia->requiere_visita_campo
+                    && $incidencia->estado === 'En_Diagnostico'
+                ) {
+                    $incidencia->estado = 'En_Progreso';
+                    $incidencia->departamento_asignado = 'Operacion_Instalaciones';
+                }
+
+                // Auto-avance a Resuelta cuando Cierre Técnico está completo
+                if (
+                    $incidencia->isDirty(['causa_raiz_definitiva', 'solucion', 'fecha_resolucion'])
+                    && $incidencia->tieneCierreTecnicoCompleto()
+                    && in_array($incidencia->estado, ['En_Diagnostico', 'En_Progreso', 'En_Espera'], true)
+                ) {
+                    $incidencia->estado = 'Resuelta';
+                }
+
+                // Auto-avance a VºBº Supervisor cuando se registra Dictamen del supervisor
+                if (
+                    $incidencia->isDirty('notas_supervisor')
+                    && $incidencia->tieneCierreSupervisorCompleto()
+                    && $incidencia->estado === 'Resuelta'
+                ) {
+                    $incidencia->estado = 'Revisada_Supervisor';
+                }
+
+                // Auto-avance a Cerrada cuando Cierre Comercial está completo tras VºBº
+                if (
+                    $incidencia->isDirty(['monto_facturado', 'observaciones_cierre_comercial', 'conformidad_cliente', 'confirmacion_cliente_via'])
+                    && $incidencia->tieneCierreComercialCompleto()
+                    && $incidencia->estado === 'Revisada_Supervisor'
+                ) {
+                    $incidencia->estado = 'Cerrada';
                 }
             }
 
@@ -644,6 +899,18 @@ class Incidencia extends Model
                 if ($sumaMat > 0 && !$incidencia->isDirty('costo_estimado')) {
                     $incidencia->costo_estimado = round($sumaMat, 2);
                 }
+            }
+
+            // Recalcular horas automáticamente cuando cambian fechas o intervenciones
+            if ($incidencia->isDirty([
+                'fecha_reporte', 'fecha_via_directa', 'formalizado_en_cg_at',
+                'fecha_asignacion', 'fecha_inicio_trabajo', 'fecha_resolucion',
+                'tiempo_estimado_horas', 'requiere_visita_campo', 'estado',
+            ])) {
+                $horas = $incidencia->calcularHorasAutomaticas();
+                $incidencia->horas_centro_gestion = $horas['horas_centro_gestion'];
+                $incidencia->horas_soporte_id = $horas['horas_soporte_id'];
+                $incidencia->horas_operaciones = $horas['horas_operaciones'];
             }
         });
     }

@@ -223,20 +223,20 @@ class IncidenciaResource extends Resource
                     ->columnSpanFull()
                     ->persistTabInQueryString()
                     ->tabs([
-                        // ─── TRAMO 0 & 1: Entrada, Vía Directa y Triaje (Centro de Gestión) ───
-                        Forms\Components\Tabs\Tab::make('0–1 · Entrada y Triaje')
+                        // ─── ENTRADA ───
+                        Forms\Components\Tabs\Tab::make('Entrada')
                             ->icon('heroicon-o-inbox-arrow-down')
                             ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record))
                             ->schema([
-                                Forms\Components\Section::make('Canal de Entrada y Regla de Vía Directa')
-                                    ->description('Regla de oro: el ticket formal siempre lo abre el Centro de Gestión. La vía directa del dueño se formaliza en ≤ 24 h.')
+                                Forms\Components\Section::make('Canal de Entrada')
+                                    ->description('El canal define la ubicación inicial en el tablero Kanban: Vía Directa o Sin Asignar.')
                                     ->columns(3)
                                     ->schema([
                                         Forms\Components\Select::make('canal_entrada')
                                             ->label('Canal de Entrada')
                                             ->options([
-                                                'formal'            => 'Canal Formal (→ Centro de Gestión)',
-                                                'via_directa_dueno' => 'Vía Directa del Dueño (Registro diferido ≤24h)',
+                                                'formal'            => 'Canal Formal (→ Sin Asignar)',
+                                                'via_directa_dueno' => 'Vía Directa (≤24h)',
                                             ])
                                             ->default('formal')
                                             ->required()
@@ -245,11 +245,8 @@ class IncidenciaResource extends Resource
                                             ->afterStateUpdated(function (Set $set, $state) {
                                                 if ($state === 'via_directa_dueno') {
                                                     $set('origen_incidencia', 'dueno');
-                                                    $set('estado', 'Registro_Diferido');
                                                     $set('fecha_via_directa', now()->format('Y-m-d H:i'));
                                                     $set('limite_formalizacion_at', now()->addHours(24)->format('Y-m-d H:i'));
-                                                } else {
-                                                    $set('estado', 'Pendiente');
                                                 }
                                             }),
 
@@ -269,7 +266,7 @@ class IncidenciaResource extends Resource
 
                                         Forms\Components\Toggle::make('es_retroactiva')
                                             ->label('¿Intervención retroactiva?')
-                                            ->helperText('Marcar si ya se ejecutó la acción antes de abrir el ticket formal.'),
+                                            ->helperText('Marcar si ya se ejecutó la acción antes de abrir el ticket.'),
 
                                         Forms\Components\DateTimePicker::make('fecha_via_directa')
                                             ->label('Fecha/Hora Recibida (Vía Directa)')
@@ -277,17 +274,17 @@ class IncidenciaResource extends Resource
                                             ->native(false),
 
                                         Forms\Components\DateTimePicker::make('limite_formalizacion_at')
-                                            ->label('Límite Formalización CG (≤24h)')
+                                            ->label('Límite Formalización (≤24h)')
                                             ->visible(fn (Get $get) => $get('canal_entrada') === 'via_directa_dueno')
                                             ->native(false),
 
                                         Forms\Components\TextInput::make('notificado_por_nombre')
-                                            ->label('Recibida por (Jefe Dpto. / Espec.)')
+                                            ->label('Recibida por')
                                             ->visible(fn (Get $get) => $get('canal_entrada') === 'via_directa_dueno')
                                             ->maxLength(255),
                                     ]),
 
-                                Forms\Components\Section::make('Ficha de Cliente, Sede y Equipo Afectado')
+                                Forms\Components\Section::make('Datos del Cliente, Sede y Equipo Afectado')
                                     ->columns(3)
                                     ->schema([
                                         Forms\Components\Select::make('cliente_id')
@@ -315,18 +312,30 @@ class IncidenciaResource extends Resource
                                             )
                                             ->afterStateUpdated(function (Set $set, $state) {
                                                 $set('servicio_id', null);
-                                                if ($state) {
-                                                    $ubicaciones = ClienteUbicacion::where('cliente_id', $state)->get();
-                                                    if ($ubicaciones->count() === 1) {
-                                                        $ub = $ubicaciones->first();
-                                                        $set('cliente_ubicacion_id', $ub->id);
-                                                        $set('direccion_incidencia', $ub->direccion);
-                                                        $set('contacto_local', $ub->contacto_nombre);
-                                                        $set('telefono_local', $ub->contacto_telefono);
-                                                        return;
-                                                    }
-                                                }
                                                 $set('cliente_ubicacion_id', null);
+                                                if (!$state) {
+                                                    $set('direccion_incidencia', null);
+                                                    $set('contacto_local', null);
+                                                    $set('telefono_local', null);
+                                                    return;
+                                                }
+                                                $cliente = Cliente::with(['ubicaciones', 'contactos'])->find($state);
+                                                if (!$cliente) {
+                                                    return;
+                                                }
+                                                $ubicaciones = $cliente->ubicaciones;
+                                                if ($ubicaciones->count() === 1) {
+                                                    $ub = $ubicaciones->first();
+                                                    $set('cliente_ubicacion_id', $ub->id);
+                                                    $set('direccion_incidencia', $ub->direccion ?: $cliente->direccion);
+                                                    $set('contacto_local', $ub->contacto_nombre ?: ($cliente->contactos->first()?->nombre ?: $cliente->nombre));
+                                                    $set('telefono_local', $ub->contacto_telefono ?: ($cliente->contactos->first()?->telefono ?: $cliente->telefono));
+                                                } else {
+                                                    $contacto = $cliente->contactos->first();
+                                                    $set('direccion_incidencia', $cliente->direccion);
+                                                    $set('contacto_local', $contacto?->nombre ?: $cliente->nombre);
+                                                    $set('telefono_local', $contacto?->telefono ?: $cliente->telefono);
+                                                }
                                             }),
 
                                         Forms\Components\Select::make('cliente_ubicacion_id')
@@ -342,7 +351,7 @@ class IncidenciaResource extends Resource
                                             ->preload()
                                             ->live()
                                             ->placeholder('Seleccione sede...')
-                                            ->afterStateUpdated(function (Set $set, $state) {
+                                            ->afterStateUpdated(function (Set $set, Get $get, $state) {
                                                 $set('servicio_id', null);
                                                 if ($state) {
                                                     $ubicacion = ClienteUbicacion::find($state);
@@ -350,6 +359,13 @@ class IncidenciaResource extends Resource
                                                         $set('direccion_incidencia', $ubicacion->direccion);
                                                         $set('contacto_local', $ubicacion->contacto_nombre);
                                                         $set('telefono_local', $ubicacion->contacto_telefono);
+                                                    }
+                                                } elseif ($get('cliente_id')) {
+                                                    $cliente = Cliente::find($get('cliente_id'));
+                                                    if ($cliente) {
+                                                        $set('direccion_incidencia', $cliente->direccion);
+                                                        $set('contacto_local', $cliente->nombre);
+                                                        $set('telefono_local', $cliente->telefono);
                                                     }
                                                 }
                                             }),
@@ -359,29 +375,39 @@ class IncidenciaResource extends Resource
                                             ->options(function (Get $get) {
                                                 $ubicacionId = $get('cliente_ubicacion_id');
                                                 $clienteId = $get('cliente_id');
-                                                $query = Servicio::query();
+                                                if (!$clienteId && !$ubicacionId) {
+                                                    return [];
+                                                }
+                                                $query = Servicio::query()->with('ubicacion:id,nombre');
 
                                                 if ($ubicacionId) {
                                                     $query->where('cliente_ubicacion_id', $ubicacionId);
-                                                } elseif ($clienteId) {
-                                                    $query->whereHas('ubicacion', fn ($q) => $q->where('cliente_id', $clienteId));
                                                 } else {
-                                                    return [];
+                                                    $query->whereHas('ubicacion', fn ($q) => $q->where('cliente_id', $clienteId));
                                                 }
 
                                                 return $query->get()->mapWithKeys(function ($serv) {
+                                                    $sede = $serv->ubicacion?->nombre ? " [{$serv->ubicacion->nombre}]" : '';
                                                     $detalle = match ($serv->tipo) {
-                                                        'CCTV'           => 'CCTV: ' . ($serv->cctv_marca ?? 'DVR/NVR') . ' (' . ($serv->cctv_canales ? $serv->cctv_canales . ' CH' : 'Cámaras') . ')',
-                                                        'SACI'           => 'SACI: ' . ($serv->saci_marca ?? 'Alarma') . ' (' . ($serv->saci_solucion ?? 'Sistema') . ')',
+                                                        'CCTV'           => 'CCTV: ' . ($serv->cctv_marca ?? 'DVR/NVR') . ($serv->cctv_canales ? " ({$serv->cctv_canales} CH)" : ''),
+                                                        'SACI'           => 'SACI: ' . ($serv->saci_marca ?? 'Alarma') . ($serv->saci_solucion ? " ({$serv->saci_solucion})" : ''),
                                                         'Gestion_Remota' => 'Gestión Remota: ' . ($serv->gr_tipo_solucion ?? 'Router'),
                                                         default          => "{$serv->tipo} - Estado: {$serv->estado}",
                                                     };
-                                                    return [$serv->id => $detalle];
+                                                    return [$serv->id => $detalle . $sede];
                                                 });
                                             })
                                             ->searchable()
                                             ->live()
-                                            ->placeholder('Seleccione equipo/servicio...')
+                                            ->placeholder(fn (Get $get) => $get('cliente_id') ? 'Seleccione servicio del cliente...' : 'Primero elija un cliente')
+                                            ->helperText(function (Get $get) {
+                                                $clienteId = $get('cliente_id');
+                                                if (!$clienteId) {
+                                                    return null;
+                                                }
+                                                $tiene = Servicio::whereHas('ubicacion', fn ($q) => $q->where('cliente_id', $clienteId))->exists();
+                                                return $tiene ? null : 'Este cliente aún no tiene servicios registrados.';
+                                            })
                                             ->afterStateUpdated(function (Set $set, $state) {
                                                 if ($state) {
                                                     $servicio = Servicio::find($state);
@@ -401,8 +427,13 @@ class IncidenciaResource extends Resource
                                             ->maxLength(50),
 
                                         Forms\Components\TextInput::make('ventana_horaria')
-                                            ->label('Ventana Horaria de Acceso')
-                                            ->placeholder('Ej. Lun–Vie 09:00 - 15:00')
+                                            ->label('Ventana Horaria')
+                                            ->default('09:00')
+                                            ->required()
+                                            ->disabled(fn () => !IncidenciaAccess::canEditarVentanaHoraria(auth()->user()))
+                                            ->dehydrated(true)
+                                            ->placeholder('09:00')
+                                            ->helperText('Por defecto 09:00. Editable por Comercial o Supervisor.')
                                             ->maxLength(100),
 
                                         Forms\Components\TextInput::make('direccion_incidencia')
@@ -411,7 +442,8 @@ class IncidenciaResource extends Resource
                                             ->maxLength(255),
                                     ]),
 
-                                Forms\Components\Section::make('Matriz de Clasificación, Criticidad P1–P4 y SLA')
+                                Forms\Components\Section::make('Matriz de Clasificación')
+                                    ->description('El estado del flujo avanza automáticamente según las acciones y datos completados en cada ventana.')
                                     ->columns(3)
                                     ->schema([
                                         Forms\Components\Select::make('tipo')
@@ -433,54 +465,38 @@ class IncidenciaResource extends Resource
                                             ->options(Incidencia::PRIORIDAD_LABELS)
                                             ->required()
                                             ->default('Media')
-                                            ->native(false)
-                                            ->live()
-                                            ->afterStateUpdated(function (Set $set, $state) {
-                                                $horas = Incidencia::slaHorasPorPrioridad($state);
-                                                $set('fecha_limite', now()->addHours($horas)->format('Y-m-d H:i'));
-                                            }),
-
-                                        Forms\Components\Select::make('estado')
-                                            ->label('Estado en el Flujo')
-                                            ->options(Incidencia::ESTADO_LABELS)
-                                            ->required()
-                                            ->default('Pendiente')
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !static::canCambiarEstado())
-                                            ->dehydrated(fn (?Incidencia $record) => $record === null || static::canCambiarEstado())
-                                            ->helperText(fn (?Incidencia $record) => ($record !== null && !static::canCambiarEstado())
-                                                ? 'Solo Supervisor, Comercial o Administrador pueden cambiar el estado.'
-                                                : null)
-                                            ->native(false),
-
-                                        Forms\Components\Select::make('departamento_asignado')
-                                            ->label('Departamento Responsable')
-                                            ->options(Incidencia::DEPARTAMENTO_LABELS)
-                                            ->default('Operacion_Instalaciones')
                                             ->native(false),
 
                                         Forms\Components\Select::make('tipo_atencion')
                                             ->label('Tipo de Atención')
                                             ->options([
-                                                'remoto' => 'Remoto / Diagnóstico (Soporte I+D)',
-                                                'campo'  => 'Campo / Instalación (Operación e Instal.)',
-                                                'mixto'  => 'Mixto (Diagnóstico I+D → Campo)',
+                                                'remoto' => 'Remoto / Diagnóstico',
+                                                'campo'  => 'Campo / Instalación',
+                                                'mixto'  => 'Mixto (Remoto → Campo)',
                                             ])
                                             ->default('campo')
                                             ->native(false)
                                             ->live()
                                             ->afterStateUpdated(function (Set $set, $state) {
-                                                if ($state === 'remoto' || $state === 'mixto') {
+                                                if ($state === 'remoto') {
                                                     $set('requiere_diagnostico_previo', true);
-                                                    $set('departamento_asignado', 'Soporte_ID');
+                                                    $set('requiere_visita_campo', false);
+                                                } elseif ($state === 'mixto') {
+                                                    $set('requiere_diagnostico_previo', true);
+                                                    $set('requiere_visita_campo', true);
+                                                } else {
+                                                    $set('requiere_visita_campo', true);
                                                 }
                                             }),
 
-                                        Forms\Components\Toggle::make('requiere_diagnostico_previo')
-                                            ->label('¿Requiere diagnóstico técnico previo (I+D)?')
-                                            ->default(false),
+                                        Forms\Components\Placeholder::make('estado_actual_badge')
+                                            ->label('Etapa Actual (Automática)')
+                                            ->content(fn (?Incidencia $record, Get $get): string => $record
+                                                ? (Incidencia::ESTADO_LABELS[$record->estado] ?? $record->estado)
+                                                : ($get('canal_entrada') === 'via_directa_dueno' ? 'Vía Directa (≤24h)' : 'Sin Asignar')),
                                     ]),
 
-                                Forms\Components\Section::make('Descripción del Síntoma y Evidencia Inicial')
+                                Forms\Components\Section::make('Descripción')
                                     ->schema([
                                         Forms\Components\TextInput::make('titulo')
                                             ->label('Asunto / Título de la Falla')
@@ -489,7 +505,7 @@ class IncidenciaResource extends Resource
                                             ->maxLength(255),
 
                                         Forms\Components\Textarea::make('descripcion')
-                                            ->label('Descripción Literal del Síntoma')
+                                            ->label('Descripción Literal de la Falla')
                                             ->required()
                                             ->rows(3),
 
@@ -505,46 +521,64 @@ class IncidenciaResource extends Resource
                                     ]),
                             ]),
 
-                        // ─── TRAMO 2: Distribución y Tiempos SLA ───
-                        Forms\Components\Tabs\Tab::make('2 · Distribución y SLA')
+                        // ─── ASIGNACIÓN ───
+                        Forms\Components\Tabs\Tab::make('Asignación')
                             ->icon('heroicon-o-paper-airplane')
-                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record))
+                            ->disabled(fn (?Incidencia $record, Get $get) => $record === null
+                                ? (empty($get('cliente_id')) || empty(trim((string) $get('titulo'))) || empty(trim((string) $get('descripcion'))))
+                                : false)
                             ->schema([
-                                Forms\Components\Section::make('Asignación y Control de SLA')
+                                Forms\Components\Section::make('Distribución y Equipo Convocado')
+                                    ->description('Al completar los datos obligatorios del diagnóstico, la incidencia sale de Vía Directa o Sin Asignar y pasa a Diagnóstico Técnico o Intervención en Campo.')
                                     ->columns(3)
                                     ->schema([
                                         Forms\Components\Select::make('tecnico_id')
-                                            ->label('Especialista / Técnico Responsable')
+                                            ->label('Técnico / Especialista Principal')
                                             ->relationship('tecnico', 'name', fn (Builder $query) => static::getUsuariosOperativosQuery())
                                             ->searchable()
                                             ->preload()
+                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canAsignar(auth()->user(), $record))
                                             ->placeholder('Seleccione responsable...'),
+
+                                        Forms\Components\Select::make('tecnicos_convocados')
+                                            ->label('Técnicos / Especialistas Convocados')
+                                            ->multiple()
+                                            ->options(fn () => static::getUsuariosOperativosQuery()->pluck('name', 'id'))
+                                            ->searchable()
+                                            ->preload()
+                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canSolicitarCampo(auth()->user(), $record))
+                                            ->placeholder('Agregar apoyo...'),
 
                                         Forms\Components\Select::make('brigada_id')
                                             ->label('Brigada Asignada')
                                             ->relationship('brigada', 'nombre')
                                             ->searchable()
                                             ->preload()
+                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canAsignar(auth()->user(), $record))
                                             ->placeholder('Sin brigada (opcional)'),
 
-                                        Forms\Components\DateTimePicker::make('fecha_limite')
-                                            ->label('Fecha Límite (SLA)')
-                                            ->native(false),
-
-                                        Forms\Components\DateTimePicker::make('fecha_reporte')
-                                            ->label('Fecha/Hora de Reporte')
-                                            ->default(now())
+                                        Forms\Components\Select::make('departamento_asignado')
+                                            ->label('Departamento Responsable')
+                                            ->options(Incidencia::DEPARTAMENTO_LABELS)
+                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canAsignar(auth()->user(), $record))
                                             ->native(false),
 
                                         Forms\Components\DateTimePicker::make('fecha_asignacion')
-                                            ->label('Fecha/Hora de Distribución')
+                                            ->label('Fecha/Hora de Asignación')
+                                            ->disabled(fn () => !IncidenciaAccess::isSupervisorOrAdmin(auth()->user()))
+                                            ->native(false),
+
+                                        Forms\Components\DateTimePicker::make('fecha_limite')
+                                            ->label('Fecha Límite (SLA)')
+                                            ->disabled(fn () => !IncidenciaAccess::isSupervisorOrAdmin(auth()->user()))
                                             ->native(false),
 
                                         Forms\Components\Placeholder::make('metrica_sla')
                                             ->label('Estado Actual del SLA')
+                                            ->columnSpanFull()
                                             ->content(function (?Incidencia $record): string {
-                                                if (!$record) {
-                                                    return 'Se calculará al guardar';
+                                                if (!$record || $record->estado === 'Pendiente' || !$record->fecha_limite) {
+                                                    return 'Sin asignar — se calculará automáticamente al asignar.';
                                                 }
                                                 if ($record->fecha_resolucion) {
                                                     if ($record->cumplio_sla === true) {
@@ -553,7 +587,7 @@ class IncidenciaResource extends Resource
                                                     if ($record->cumplio_sla === false) {
                                                         return '❌ EXCEDIDO (superó el plazo SLA)';
                                                     }
-                                                    return 'Resuelta (sin límite configurado)';
+                                                    return 'Resuelta';
                                                 }
                                                 if ($record->esta_vencida) {
                                                     return '⚠️ SLA Vencido hace ' . $record->horas_vencida . 'h';
@@ -563,55 +597,94 @@ class IncidenciaResource extends Resource
                                                     : 'Sin fecha límite';
                                             }),
                                     ]),
-                            ]),
 
-                        // ─── TRAMO 3: Diagnóstico (Soporte I+D) ───
-                        Forms\Components\Tabs\Tab::make('3 · Diagnóstico I+D')
-                            ->icon('heroicon-o-cpu-chip')
-                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record))
-                            ->schema([
-                                Forms\Components\Section::make('Informe de Diagnóstico Técnico (Soporte I+D)')
-                                    ->description('Documenta el síntoma reproducido, pruebas/logs, causa preliminar y propuesta de solución.')
+                                Forms\Components\Section::make('Diagnóstico Técnico y Plan de Acción')
+                                    ->description('Activa la Orden de Trabajo de diagnóstico remoto (sin Checklist ni Materiales). Completa los 3 campos obligatorios para avanzar.')
                                     ->columns(2)
                                     ->schema([
                                         Forms\Components\Textarea::make('diagnostico')
-                                            ->label('Informe de Diagnóstico / Síntoma Reproducido')
+                                            ->label('Informe Diagnóstico / Síntomas Reproducidos')
                                             ->rows(3)
-                                            ->columnSpanFull(),
-
-                                        Forms\Components\Textarea::make('diagnostico_pruebas_logs')
-                                            ->label('Registro de Pruebas / Logs')
-                                            ->rows(3),
-
-                                        Forms\Components\Textarea::make('diagnostico_causa_preliminar')
-                                            ->label('Causa Raíz Preliminar / Hipótesis')
-                                            ->rows(3),
+                                            ->columnSpanFull()
+                                            ->required(fn (?Incidencia $record) => $record !== null && in_array($record->estado, ['Asignada', 'En_Diagnostico'], true))
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
 
                                         Forms\Components\Textarea::make('propuesta_solucion')
-                                            ->label('Propuesta de Solución (Remoto vs. Campo y Riesgos)')
-                                            ->rows(3),
-
-                                        Forms\Components\Textarea::make('repuestos_sugeridos')
-                                            ->label('Repuestos / Herramientas Sugeridas')
-                                            ->rows(3),
+                                            ->label('Propuesta de Solución o Solución en sí')
+                                            ->rows(3)
+                                            ->required(fn (?Incidencia $record) => $record !== null && in_array($record->estado, ['Asignada', 'En_Diagnostico'], true))
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
 
                                         Forms\Components\TextInput::make('tiempo_estimado_horas')
                                             ->label('Tiempo Estimado (h)')
                                             ->numeric()
-                                            ->step(0.5),
+                                            ->step(0.5)
+                                            ->minValue(0.25)
+                                            ->required(fn (?Incidencia $record) => $record !== null && in_array($record->estado, ['Asignada', 'En_Diagnostico'], true))
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
 
+                                        Forms\Components\Textarea::make('diagnostico_pruebas_logs')
+                                            ->label('Registro de Pruebas / Logs (Opcional)')
+                                            ->rows(2)
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+
+                                        Forms\Components\Textarea::make('diagnostico_causa_preliminar')
+                                            ->label('Causa Preliminar / Hipótesis (Opcional)')
+                                            ->rows(2)
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+
+                                        Forms\Components\Textarea::make('repuestos_sugeridos')
+                                            ->label('Repuestos / Herramientas Sugeridas')
+                                            ->rows(2)
+                                            ->columnSpanFull()
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                    ]),
+
+                                Forms\Components\Section::make('Satisfacción Remota y Derivación a Campo')
+                                    ->columns(2)
+                                    ->schema([
                                         Forms\Components\Toggle::make('requiere_visita_campo')
-                                            ->label('¿Requiere derivar OT a Campo (Operación e Instalaciones)?')
-                                            ->default(true),
+                                            ->label('¿Pasar a Intervención en Campo?')
+                                            ->helperText('Puede activarlo Comercial, Técnico, Especialista o Supervisor. Habilita la ventana Intervención en Campo y la OT con Checklist y Materiales.')
+                                            ->live()
+                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canSolicitarCampo(auth()->user(), $record))
+                                            ->columnSpanFull(),
+
+                                        Forms\Components\Select::make('satisfaccion_remota_estado')
+                                            ->label('Satisfacción del Cliente (Acción Remota)')
+                                            ->options(Incidencia::SATISFACCION_REMOTA_LABELS)
+                                            ->default('pendiente')
+                                            ->native(false)
+                                            ->visible(fn (Get $get) => !$get('requiere_visita_campo'))
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+
+                                        Forms\Components\FileUpload::make('satisfaccion_remota_evidencia')
+                                            ->label('Evidencia de Satisfacción (Captura, Audio, Correo)')
+                                            ->disk('public')
+                                            ->directory('incidencias/satisfaccion-remota')
+                                            ->openable()
+                                            ->downloadable()
+                                            ->visible(fn (Get $get) => !$get('requiere_visita_campo'))
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+
+                                        Forms\Components\Textarea::make('satisfaccion_remota_notas')
+                                            ->label('Observaciones de la Atención Remota')
+                                            ->rows(2)
+                                            ->columnSpanFull()
+                                            ->visible(fn (Get $get) => !$get('requiere_visita_campo'))
+                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
                                     ]),
                             ]),
 
-                        // ─── TRAMO 4: Intervención en Campo ───
-                        Forms\Components\Tabs\Tab::make('4 · Campo e Intervención')
+                        // ─── INTERVENCIÓN EN CAMPO ───
+                        Forms\Components\Tabs\Tab::make('Intervención en Campo')
                             ->icon('heroicon-o-wrench-screwdriver')
-                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record))
+                            ->disabled(fn (?Incidencia $record, Get $get) => ($record === null && !(bool) $get('requiere_visita_campo'))
+                                || ($record !== null && !$record->tieneCampoHabilitado() && !(bool) $get('requiere_visita_campo'))
+                                || ($record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)))
                             ->schema([
                                 Forms\Components\Section::make('Checklist de Intervención')
+                                    ->description('Se incluye automáticamente en la Orden de Trabajo de Intervención en Campo.')
                                     ->schema([
                                         Forms\Components\Repeater::make('checklist_intervencion')
                                             ->label('Pasos Ejecutados y Pruebas')
@@ -631,7 +704,7 @@ class IncidenciaResource extends Resource
                                             ->addActionLabel('Agregar paso'),
                                     ]),
 
-                                Forms\Components\Section::make('Registro de Materiales y Repuestos Usados')
+                                Forms\Components\Section::make('Registro de Materiales y Repuestos Utilizados')
                                     ->schema([
                                         Forms\Components\Repeater::make('materiales_usados')
                                             ->label('Repuestos / Materiales (con serial)')
@@ -655,13 +728,14 @@ class IncidenciaResource extends Resource
                                             ->addActionLabel('Agregar material'),
                                     ]),
 
-                                Forms\Components\Section::make('Evidencia Fotográfica (Antes / Después) y Acta de Conformidad')
+                                Forms\Components\Section::make('Evidencia Fotográfica Obligatoria (Antes / Después) y Acta de Conformidad')
                                     ->columns(2)
                                     ->schema([
                                         Forms\Components\FileUpload::make('fotos_antes')
                                             ->label('Fotos ANTES de la intervención')
                                             ->image()
                                             ->multiple()
+                                            ->required(fn (?Incidencia $record, Get $get) => ($record?->estado === 'En_Progreso') || (bool) $get('requiere_visita_campo'))
                                             ->disk('public')
                                             ->directory('incidencias/fotos-antes')
                                             ->openable()
@@ -671,6 +745,7 @@ class IncidenciaResource extends Resource
                                             ->label('Fotos DESPUÉS y etiquetado')
                                             ->image()
                                             ->multiple()
+                                            ->required(fn (?Incidencia $record, Get $get) => ($record?->estado === 'En_Progreso') || (bool) $get('requiere_visita_campo'))
                                             ->disk('public')
                                             ->directory('incidencias/fotos-despues')
                                             ->openable()
@@ -684,13 +759,15 @@ class IncidenciaResource extends Resource
                                                 'no_conforme' => 'No Conforme (Con observaciones)',
                                             ])
                                             ->default('pendiente')
+                                            ->live()
                                             ->native(false),
 
                                         Forms\Components\TextInput::make('acta_conformidad_firma_nombre')
                                             ->label('Responsable que Firma en Sitio'),
 
                                         Forms\Components\FileUpload::make('acta_conformidad_archivo')
-                                            ->label('Acta de Conformidad Escaneada / Foto')
+                                            ->label('Evidencia del Acta de Conformidad (Escaneo / Foto)')
+                                            ->required(fn (Get $get) => in_array($get('acta_conformidad_estado'), ['conforme', 'no_conforme'], true))
                                             ->disk('public')
                                             ->directory('incidencias/actas')
                                             ->openable()
@@ -704,25 +781,58 @@ class IncidenciaResource extends Resource
                                             ->rows(2)
                                             ->columnSpanFull(),
                                     ]),
+
+                                Forms\Components\Section::make('Segunda Intervención y Escalamiento a Nivel 3')
+                                    ->description('Registra si se necesita una segunda visita o escalar a Inversiones y/o Desarrollo Tecnológico.')
+                                    ->columns(2)
+                                    ->schema([
+                                        Forms\Components\Toggle::make('requiere_segunda_intervencion')
+                                            ->label('¿Requiere segunda intervención?')
+                                            ->live(),
+
+                                        Forms\Components\Toggle::make('escalada_nivel_3')
+                                            ->label('¿Escalar a Nivel 3 (Inversiones / Desarrollo Tecnológico)?')
+                                            ->live(),
+
+                                        Forms\Components\Select::make('nivel_3_departamento')
+                                            ->label('Área Nivel 3')
+                                            ->options(Incidencia::NIVEL_3_LABELS)
+                                            ->required(fn (Get $get) => (bool) $get('escalada_nivel_3'))
+                                            ->visible(fn (Get $get) => (bool) $get('escalada_nivel_3'))
+                                            ->native(false)
+                                            ->columnSpanFull(),
+
+                                        Forms\Components\Textarea::make('nivel_3_notas')
+                                            ->label('Motivo / Alcance de Segunda Intervención o Escalamiento Nivel 3')
+                                            ->rows(2)
+                                            ->columnSpanFull()
+                                            ->visible(fn (Get $get) => (bool) $get('escalada_nivel_3') || (bool) $get('requiere_segunda_intervencion')),
+                                    ]),
                             ]),
 
-                        // ─── TRAMO 5: Cierre, Costes y Horas ───
-                        Forms\Components\Tabs\Tab::make('5 · Cierre y Costes')
+                        // ─── CIERRE (3 ROLES) ───
+                        Forms\Components\Tabs\Tab::make('Cierre')
                             ->icon('heroicon-o-check-badge')
+                            ->disabled(fn (?Incidencia $record) => $record === null || !$record->tieneCierreHabilitado())
                             ->schema([
-                                Forms\Components\Section::make('Informe Final de Resolución')
+                                Forms\Components\Section::make('Técnico / Especialista · Cierre Técnico')
+                                    ->description('Campos obligatorios para culminar la incidencia técnicamente.')
                                     ->columns(2)
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarCierreTecnico(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Textarea::make('causa_raiz_definitiva')
                                             ->label('Causa Raíz Definitiva')
+                                            ->required(fn (?Incidencia $record) => IncidenciaAccess::isTecnico(auth()->user()) && $record?->estado === 'Resuelta')
                                             ->rows(3),
 
                                         Forms\Components\Textarea::make('solucion')
-                                            ->label('Solución Aplicada / Informe Final')
+                                            ->label('Solución Aplicada')
+                                            ->required(fn (?Incidencia $record) => IncidenciaAccess::isTecnico(auth()->user()) && $record?->estado === 'Resuelta')
                                             ->rows(3),
 
                                         Forms\Components\DateTimePicker::make('fecha_resolucion')
-                                            ->label('Fecha/Hora de Resolución Técnica')
+                                            ->label('Fecha y Hora de Solución Técnica')
+                                            ->required(fn (?Incidencia $record) => IncidenciaAccess::isTecnico(auth()->user()) && $record?->estado === 'Resuelta')
                                             ->native(false),
 
                                         Forms\Components\DatePicker::make('proximo_mantenimiento')
@@ -730,22 +840,30 @@ class IncidenciaResource extends Resource
                                             ->native(false),
                                     ]),
 
-                                Forms\Components\Section::make('Horas por Departamento y Costes Imputables')
+                                Forms\Components\Section::make('Comercial · Horas Automáticas, Costos, Facturación y Conformidad')
+                                    ->description('Las horas se calculan automáticamente a partir de las intervenciones registradas en las ventanas anteriores.')
                                     ->columns(4)
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarCierreComercial(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\TextInput::make('horas_centro_gestion')
-                                            ->label('Horas CG')
+                                            ->label('Horas CG (Auto)')
                                             ->numeric()
+                                            ->disabled()
+                                            ->dehydrated(true)
                                             ->default(0),
 
                                         Forms\Components\TextInput::make('horas_soporte_id')
-                                            ->label('Horas I+D')
+                                            ->label('Horas Diagnóstico (Auto)')
                                             ->numeric()
+                                            ->disabled()
+                                            ->dehydrated(true)
                                             ->default(0),
 
                                         Forms\Components\TextInput::make('horas_operaciones')
-                                            ->label('Horas Operaciones')
+                                            ->label('Horas Campo (Auto)')
                                             ->numeric()
+                                            ->disabled()
+                                            ->dehydrated(true)
                                             ->default(0),
 
                                         Forms\Components\Placeholder::make('total_horas')
@@ -771,27 +889,20 @@ class IncidenciaResource extends Resource
                                             ->default(0),
 
                                         Forms\Components\TextInput::make('monto_facturado')
-                                            ->label('Facturado Cliente ($)')
+                                            ->label('Facturado al Cliente ($)')
                                             ->numeric()
-                                            ->prefix('$'),
+                                            ->prefix('$')
+                                            ->required(fn (?Incidencia $record) => $record !== null && $record->estado === 'Revisada_Supervisor'),
 
                                         Forms\Components\Textarea::make('detalle_gastos')
                                             ->label('Detalle de Gastos Operativos')
                                             ->columnSpanFull()
                                             ->rows(2),
-                                    ]),
-
-                                Forms\Components\Section::make('VºBº Supervisor y Confirmación del Cliente')
-                                    ->columns(2)
-                                    ->schema([
-                                        Forms\Components\Textarea::make('notas_supervisor')
-                                            ->label('Dictamen Técnico del Supervisor')
-                                            ->rows(2)
-                                            ->columnSpanFull(),
 
                                         Forms\Components\Toggle::make('conformidad_cliente')
-                                            ->label('¿Cliente conforme con el servicio?')
-                                            ->default(true),
+                                            ->label('Conformidad del cliente (obligatoria)')
+                                            ->rules(fn (?Incidencia $record) => ($record !== null && $record->estado === 'Revisada_Supervisor') ? ['accepted'] : [])
+                                            ->default(false),
 
                                         Forms\Components\Select::make('confirmacion_cliente_via')
                                             ->label('Canal de Confirmación')
@@ -801,21 +912,36 @@ class IncidenciaResource extends Resource
                                                 'llamada'     => 'Llamada Telefónica',
                                                 'correo'      => 'Correo Electrónico',
                                             ])
-                                            ->native(false),
+                                            ->required(fn (?Incidencia $record) => $record !== null && $record->estado === 'Revisada_Supervisor')
+                                            ->native(false)
+                                            ->columnSpan(3),
 
                                         Forms\Components\Textarea::make('observaciones_cierre_comercial')
-                                            ->label('Observaciones de Cierre Comercial')
+                                            ->label('Observaciones del Cierre Comercial')
+                                            ->required(fn (?Incidencia $record) => $record !== null && $record->estado === 'Revisada_Supervisor')
                                             ->rows(2)
+                                            ->columnSpanFull(),
+                                    ]),
+
+                                Forms\Components\Section::make('Supervisor · Dictamen Final')
+                                    ->description('Al registrar el dictamen del supervisor la incidencia pasa a VºBº Supervisor para el cierre comercial.')
+                                    ->disabled(fn () => !IncidenciaAccess::canEditarCierreSupervisor(auth()->user()))
+                                    ->schema([
+                                        Forms\Components\Textarea::make('notas_supervisor')
+                                            ->label('Dictamen del Supervisor')
+                                            ->required(fn (?Incidencia $record) => IncidenciaAccess::isSupervisorOrAdmin(auth()->user()) && $record?->estado === 'Resuelta')
+                                            ->rows(3)
                                             ->columnSpanFull(),
                                     ]),
                             ]),
 
-                        // ─── TRAMO 6: Análisis Post-Incidente y Mejora Continua ───
-                        Forms\Components\Tabs\Tab::make('6 · Análisis Post-Incidente y KB')
+                        // ─── ANÁLISIS POST-INCIDENTE Y BASE DE CONOCIMIENTO ───
+                        Forms\Components\Tabs\Tab::make('Análisis Post-Incidente y Base de Conocimiento')
                             ->icon('heroicon-o-light-bulb')
-                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canAgregarAnalisisPostIncidente(auth()->user(), $record))
+                            ->disabled(fn (?Incidencia $record) => $record === null || !IncidenciaAccess::canAgregarAnalisisPostIncidente(auth()->user(), $record))
                             ->schema([
                                 Forms\Components\Section::make('Análisis Post-Incidente y Base de Conocimiento')
+                                    ->description('Completado por Comercial o Supervisor una vez cerrada la incidencia.')
                                     ->columns(2)
                                     ->schema([
                                         Forms\Components\Toggle::make('postmortem_completado')
@@ -825,11 +951,13 @@ class IncidenciaResource extends Resource
                                             ->label('¿Es incidencia reincidente?'),
 
                                         Forms\Components\Textarea::make('leccion_aprendida')
-                                            ->label('Lección Aprendida / Conclusiones')
+                                            ->label('Lección Aprendida')
+                                            ->required(fn (?Incidencia $record) => $record !== null && $record->estado === 'Cerrada')
                                             ->rows(3),
 
                                         Forms\Components\Textarea::make('accion_correctiva')
-                                            ->label('Acción Correctiva Definida')
+                                            ->label('Acción Correctiva')
+                                            ->required(fn (?Incidencia $record) => $record !== null && $record->estado === 'Cerrada')
                                             ->rows(3),
 
                                         Forms\Components\Select::make('postmortem_responsable_id')
@@ -839,14 +967,46 @@ class IncidenciaResource extends Resource
                                             ->preload(),
 
                                         Forms\Components\Toggle::make('actualizo_base_conocimiento')
-                                            ->label('¿Actualizó la Base de Conocimiento (KB)?'),
+                                            ->label('¿Actualizar Base de Conocimiento (KB)?')
+                                            ->live(),
+
+                                        Forms\Components\Select::make('kb_origen_incidencia_id')
+                                            ->label('Tomar procedimiento existente (opcional)')
+                                            ->options(function (?Incidencia $record) {
+                                                return Incidencia::query()
+                                                    ->whereNotNull('kb_titulo')
+                                                    ->where('kb_titulo', '!=', '')
+                                                    ->when($record, fn ($q) => $q->where('id', '!=', $record->id))
+                                                    ->latest('id')
+                                                    ->get()
+                                                    ->mapWithKeys(fn ($inc) => [$inc->id => "{$inc->codigo} · {$inc->kb_titulo}"]);
+                                            })
+                                            ->searchable()
+                                            ->live()
+                                            ->visible(fn (Get $get) => (bool) $get('actualizo_base_conocimiento'))
+                                            ->placeholder('Seleccionar artículo existente o redactar uno nuevo...')
+                                            ->afterStateUpdated(function (Set $set, $state) {
+                                                if (!$state) {
+                                                    return;
+                                                }
+                                                $origen = Incidencia::find($state);
+                                                if ($origen) {
+                                                    $set('kb_titulo', $origen->kb_titulo);
+                                                    $set('kb_procedimiento', $origen->kb_procedimiento);
+                                                }
+                                            })
+                                            ->columnSpanFull(),
 
                                         Forms\Components\TextInput::make('kb_titulo')
-                                            ->label('Título Artículo KB / Procedimiento')
+                                            ->label('Título del Artículo / Procedimiento (KB)')
+                                            ->required(fn (Get $get) => (bool) $get('actualizo_base_conocimiento'))
+                                            ->visible(fn (Get $get) => (bool) $get('actualizo_base_conocimiento'))
                                             ->columnSpanFull(),
 
                                         Forms\Components\Textarea::make('kb_procedimiento')
-                                            ->label('Procedimiento Técnico (KB)')
+                                            ->label('Acción / Procedimiento Realizado (KB)')
+                                            ->required(fn (Get $get) => (bool) $get('actualizo_base_conocimiento'))
+                                            ->visible(fn (Get $get) => (bool) $get('actualizo_base_conocimiento'))
                                             ->rows(3)
                                             ->columnSpanFull(),
 
@@ -893,7 +1053,7 @@ class IncidenciaResource extends Resource
                     ]),
 
                 Tables\Columns\TextColumn::make('estado')
-                    ->label('Tramo / Estado')
+                    ->label('Estado')
                     ->badge()
                     ->colors([
                         'warning' => ['Registro_Diferido', 'En_Progreso', 'En_Espera'],
@@ -979,6 +1139,9 @@ class IncidenciaResource extends Resource
                         return 'info';
                     })
                     ->description(function (Incidencia $record) {
+                        if ($record->estado === 'Pendiente' && !$record->fecha_limite) {
+                            return 'Pendiente de asignación';
+                        }
                         if ($record->fecha_resolucion) {
                             return $record->cumplio_sla === false ? '⚠ Superó SLA' : '✓ En SLA';
                         }
@@ -1060,9 +1223,9 @@ class IncidenciaResource extends Resource
                             Notification::make()->title("Tomaste {$record->codigo}")->success()->send();
                         }),
 
-                    // ─── Tramo 0 → 1: Formalizar Vía Directa en Centro de Gestión ───
+                    // ─── Formalizar Vía Directa → Sin Asignar ───
                     Tables\Actions\Action::make('formalizar_cg')
-                        ->label('Formalizar CG')
+                        ->label('Formalizar')
                     ->icon('heroicon-m-inbox-arrow-down')
                     ->color('warning')
                     ->visible(fn (Incidencia $record) => $record->estado === 'Registro_Diferido' && IncidenciaAccess::canCrear(auth()->user()))
@@ -1072,13 +1235,8 @@ class IncidenciaResource extends Resource
                             ->options(Incidencia::PRIORIDAD_LABELS)
                             ->default(fn (Incidencia $record) => $record->prioridad)
                             ->required(),
-                        Forms\Components\Select::make('departamento_asignado')
-                            ->label('Departamento Destino')
-                            ->options(Incidencia::DEPARTAMENTO_LABELS)
-                            ->default('Operacion_Instalaciones')
-                            ->required(),
                         Forms\Components\Toggle::make('requiere_diagnostico_previo')
-                            ->label('¿Requiere diagnóstico previo en Soporte I+D?')
+                            ->label('¿Requiere diagnóstico remoto previo?')
                             ->default(false),
                         Forms\Components\Toggle::make('es_retroactiva')
                             ->label('¿Acción ya ejecutada (OT retroactiva)?')
@@ -1089,35 +1247,35 @@ class IncidenciaResource extends Resource
                             Notification::make()->title('Permiso denegado')->danger()->send();
                             return;
                         }
-                        $horas = Incidencia::slaHorasPorPrioridad($data['prioridad']);
-                        $record->update([
-                            'estado'                      => 'Pendiente',
-                            'prioridad'                   => $data['prioridad'],
-                            'departamento_asignado'       => $data['departamento_asignado'],
-                            'requiere_diagnostico_previo' => $data['requiere_diagnostico_previo'] ?? false,
-                            'es_retroactiva'              => $data['es_retroactiva'] ?? false,
-                            'formalizado_en_cg_at'        => now(),
-                            'formalizado_por'             => auth()->id(),
-                            'fecha_limite'                => now()->addHours($horas),
-                        ]);
+                        $record->update(array_merge(
+                            Incidencia::camposResetSinAsignar(),
+                            [
+                                'estado'                      => 'Pendiente',
+                                'prioridad'                   => $data['prioridad'],
+                                'requiere_diagnostico_previo' => $data['requiere_diagnostico_previo'] ?? false,
+                                'es_retroactiva'              => $data['es_retroactiva'] ?? false,
+                                'formalizado_en_cg_at'        => now(),
+                                'formalizado_por'             => auth()->id(),
+                            ]
+                        ));
 
                         $record->registrarDocumento(
                             1,
                             'ticket',
                             "Ticket formal {$record->codigo} (desde vía directa)",
-                            'Formalizado en Centro de Gestión por ' . (auth()->user()?->name ?? 'CG') . ' · SLA: ' . Incidencia::PRIORIDAD_LABELS[$data['prioridad']],
+                            'Formalizado por ' . (auth()->user()?->name ?? 'Comercial') . ' · Prioridad: ' . Incidencia::PRIORIDAD_LABELS[$data['prioridad']],
                             null,
                             true
                         );
 
                         Notification::make()
-                            ->title('Ticket formalizado en Centro de Gestión')
-                            ->body("{$record->codigo} pasó a Tramo 1 (Triaje).")
+                            ->title('Ticket formalizado')
+                            ->body("{$record->codigo} pasó a Sin Asignar.")
                             ->success()
                             ->send();
                     }),
 
-                // ─── Tramo 1 → 2: Distribuir y emitir OT ───
+                // ─── Asignación y emisión de OT ───
                 Tables\Actions\Action::make('emitir_ot')
                     ->label('Emitir OT')
                     ->icon('heroicon-m-paper-airplane')
@@ -1249,7 +1407,7 @@ class IncidenciaResource extends Resource
                     })
                     ->openUrlInNewTab(),
 
-                // ─── Tramo 3: Registrar Diagnóstico I+D (y derivar OT a campo si aplica) ───
+                // ─── Registrar Diagnóstico Técnico ───
                 Tables\Actions\Action::make('diagnostico_id')
                     ->label('Diagnóstico I+D')
                     ->icon('heroicon-m-cpu-chip')
@@ -1319,7 +1477,7 @@ class IncidenciaResource extends Resource
                         Notification::make()->title('Diagnóstico I+D registrado')->success()->send();
                     }),
 
-                // ─── Tramo 4: Escalar / Reprogramar si NO se resolvió en primera visita ───
+                // ─── Escalar / Reprogramar si NO se resolvió en primera visita ───
                 Tables\Actions\Action::make('escalar_reprogramar')
                     ->label('Reprogramar')
                     ->icon('heroicon-m-arrow-path')
@@ -1384,7 +1542,7 @@ class IncidenciaResource extends Resource
                             ->send();
                     }),
 
-                // ─── Tramo 4 → 5: Culminar Intervención ───
+                // ─── Culminar Intervención ───
                 Tables\Actions\Action::make('resolver')
                     ->label('Culminar')
                     ->icon('heroicon-m-check-circle')
@@ -1468,6 +1626,11 @@ class IncidenciaResource extends Resource
                             return;
                         }
                         $updates = ['estado' => $nuevo];
+                        $extra = '';
+                        if ($nuevo === 'Pendiente') {
+                            $updates = array_merge($updates, Incidencia::camposResetSinAsignar());
+                            $extra = ' · Se limpiaron los datos de distribución y SLA.';
+                        }
                         if ($nuevo === 'Revisada_Supervisor' && !$record->fecha_revision_supervisor) {
                             $updates['fecha_revision_supervisor'] = now();
                             $updates['revisado_por'] = auth()->id();
@@ -1483,11 +1646,11 @@ class IncidenciaResource extends Resource
                             $record->tramo_actual,
                             'ticket',
                             'Cambio de estado',
-                            (Incidencia::ESTADO_LABELS[$anterior] ?? $anterior) . ' → ' . (Incidencia::ESTADO_LABELS[$nuevo] ?? $nuevo) . ' · Por: ' . (auth()->user()?->name ?? 'Usuario'),
+                            (Incidencia::ESTADO_LABELS[$anterior] ?? $anterior) . ' → ' . (Incidencia::ESTADO_LABELS[$nuevo] ?? $nuevo) . ' · Por: ' . (auth()->user()?->name ?? 'Usuario') . $extra,
                             null,
                             false
                         );
-                        Notification::make()->title('Estado actualizado')->success()->send();
+                        Notification::make()->title('Estado actualizado')->body($extra !== '' ? ltrim($extra, ' ·') : null)->success()->send();
                     }),
 
                 // ─── VºBº Supervisor ───
@@ -1517,7 +1680,7 @@ class IncidenciaResource extends Resource
                         Notification::make()->title('Visto Bueno Otorgado')->success()->send();
                     }),
 
-                // ─── Tramo 5: Cierre Comercial + Confirmación Cliente ───
+                // ─── Cierre Comercial + Confirmación Cliente ───
                 Tables\Actions\Action::make('cierre_comercial')
                     ->label('Validar Cierre')
                     ->icon('heroicon-m-document-check')
@@ -1568,18 +1731,48 @@ class IncidenciaResource extends Resource
                         Notification::make()->title('Incidencia Cerrada')->success()->send();
                     }),
 
-                // ─── Tramo 6: Análisis Post-Incidente y Lección Aprendida ───
+                // ─── Análisis Post-Incidente y Base de Conocimiento ───
                 Tables\Actions\Action::make('postmortem')
                     ->label('Análisis Post-Incidente')
                     ->icon('heroicon-m-light-bulb')
                     ->color('gray')
                     ->visible(fn (Incidencia $record) => IncidenciaAccess::canAgregarAnalisisPostIncidente(auth()->user(), $record) && !$record->postmortem_completado)
                     ->form([
-                        Forms\Components\Textarea::make('leccion_aprendida')->label('Conclusiones / Lección Aprendida')->required()->rows(2),
-                        Forms\Components\Textarea::make('accion_correctiva')->label('Acción Correctiva')->rows(2),
+                        Forms\Components\Textarea::make('leccion_aprendida')->label('Lección Aprendida')->required()->rows(2),
+                        Forms\Components\Textarea::make('accion_correctiva')->label('Acción Correctiva')->required()->rows(2),
                         Forms\Components\Toggle::make('es_reincidente')->label('¿Incidencia reincidente?'),
-                        Forms\Components\Toggle::make('actualizo_base_conocimiento')->label('¿Actualizó Base de Conocimiento (KB)?'),
-                        Forms\Components\TextInput::make('kb_titulo')->label('Título artículo KB'),
+                        Forms\Components\Toggle::make('actualizo_base_conocimiento')->label('¿Actualizar Base de Conocimiento (KB)?')->live(),
+                        Forms\Components\Select::make('kb_origen_incidencia_id')
+                            ->label('Tomar procedimiento existente (opcional)')
+                            ->options(fn (Incidencia $record) => Incidencia::query()
+                                ->whereNotNull('kb_titulo')
+                                ->where('kb_titulo', '!=', '')
+                                ->where('id', '!=', $record->id)
+                                ->latest('id')
+                                ->get()
+                                ->mapWithKeys(fn ($inc) => [$inc->id => "{$inc->codigo} · {$inc->kb_titulo}"]))
+                            ->searchable()
+                            ->live()
+                            ->visible(fn (Get $get) => (bool) $get('actualizo_base_conocimiento'))
+                            ->afterStateUpdated(function (Set $set, $state) {
+                                if (!$state) {
+                                    return;
+                                }
+                                $origen = Incidencia::find($state);
+                                if ($origen) {
+                                    $set('kb_titulo', $origen->kb_titulo);
+                                    $set('kb_procedimiento', $origen->kb_procedimiento);
+                                }
+                            }),
+                        Forms\Components\TextInput::make('kb_titulo')
+                            ->label('Título artículo KB')
+                            ->required(fn (Get $get) => (bool) $get('actualizo_base_conocimiento'))
+                            ->visible(fn (Get $get) => (bool) $get('actualizo_base_conocimiento')),
+                        Forms\Components\Textarea::make('kb_procedimiento')
+                            ->label('Acción / Procedimiento Realizado (KB)')
+                            ->required(fn (Get $get) => (bool) $get('actualizo_base_conocimiento'))
+                            ->visible(fn (Get $get) => (bool) $get('actualizo_base_conocimiento'))
+                            ->rows(2),
                         Forms\Components\Textarea::make('propuesta_mejora')->label('Propuesta de Mejora')->rows(2),
                     ])
                     ->action(function (Incidencia $record, array $data) {
@@ -1587,15 +1780,26 @@ class IncidenciaResource extends Resource
                             Notification::make()->title('Permiso denegado')->danger()->send();
                             return;
                         }
+                        $kbTitulo = $data['kb_titulo'] ?? null;
+                        $kbProc = $data['kb_procedimiento'] ?? null;
+                        if (!empty($data['actualizo_base_conocimiento']) && !empty($data['kb_origen_incidencia_id'])) {
+                            $origen = Incidencia::find($data['kb_origen_incidencia_id']);
+                            if ($origen) {
+                                $kbTitulo = $kbTitulo ?: $origen->kb_titulo;
+                                $kbProc = $kbProc ?: $origen->kb_procedimiento;
+                            }
+                        }
                         $record->update([
                             'postmortem_completado'       => true,
                             'postmortem_fecha'            => now(),
                             'postmortem_responsable_id'   => auth()->id(),
                             'leccion_aprendida'           => $data['leccion_aprendida'],
-                            'accion_correctiva'           => $data['accion_correctiva'] ?? null,
+                            'accion_correctiva'           => $data['accion_correctiva'],
                             'es_reincidente'              => $data['es_reincidente'] ?? false,
                             'actualizo_base_conocimiento' => $data['actualizo_base_conocimiento'] ?? false,
-                            'kb_titulo'                   => $data['kb_titulo'] ?? null,
+                            'kb_origen_incidencia_id'     => $data['kb_origen_incidencia_id'] ?? null,
+                            'kb_titulo'                   => $kbTitulo,
+                            'kb_procedimiento'            => $kbProc,
                             'propuesta_mejora'            => $data['propuesta_mejora'] ?? null,
                         ]);
 

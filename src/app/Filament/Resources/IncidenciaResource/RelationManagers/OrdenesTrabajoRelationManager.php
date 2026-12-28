@@ -17,7 +17,7 @@ use Illuminate\Database\Eloquent\Builder;
 class OrdenesTrabajoRelationManager extends RelationManager
 {
     protected static string $relationship = 'ordenesTrabajo';
-    protected static ?string $title = 'Órdenes de Trabajo (OT) · Tramos 2–4';
+    protected static ?string $title = 'Órdenes de Trabajo (OT)';
     protected static ?string $modelLabel = 'Orden de Trabajo';
     protected static ?string $pluralModelLabel = 'Órdenes de Trabajo';
 

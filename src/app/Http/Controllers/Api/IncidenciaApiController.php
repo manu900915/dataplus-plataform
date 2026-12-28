@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Incidencia;
+use App\Models\OrdenTrabajo;
 use App\Models\User;
 use App\Services\IncidenciaNotificationService;
 use App\Support\IncidenciaAccess;
@@ -26,6 +27,8 @@ class IncidenciaApiController extends Controller
             'prioridades' => Incidencia::PRIORIDAD_LABELS,
             'sla_horas' => Incidencia::SLA_HORAS,
             'departamentos' => Incidencia::DEPARTAMENTO_LABELS,
+            'nivel_3_departamentos' => Incidencia::NIVEL_3_LABELS,
+            'satisfaccion_remota_estados' => Incidencia::SATISFACCION_REMOTA_LABELS,
             'checklist_ot_fases' => Incidencia::CHECKLIST_OT_FASES,
             'servicios' => [
                 'CCTV' => 'CCTV (Videovigilancia)',
@@ -160,12 +163,17 @@ class IncidenciaApiController extends Controller
         ]);
 
         $validated['creado_por'] = $user->id;
+        if (empty(trim((string) ($validated['ventana_horaria'] ?? '')))) {
+            $validated['ventana_horaria'] = '09:00';
+        }
         if (($validated['canal_entrada'] ?? 'formal') === 'via_directa_dueno') {
             $validated['estado'] = 'Registro_Diferido';
             $validated['fecha_via_directa'] = now();
             $validated['limite_formalizacion_at'] = now()->addHours(24);
             $validated['notificado_por_id'] = $user->id;
             $validated['notificado_por_nombre'] = $validated['notificado_por_nombre'] ?? $user->name;
+        } else {
+            $validated['estado'] = 'Pendiente';
         }
 
         $incidencia = Incidencia::create($validated);
@@ -238,6 +246,8 @@ class IncidenciaApiController extends Controller
             'prioridad' => ['sometimes', Rule::in(array_keys(Incidencia::PRIORIDAD_LABELS))],
             'departamento_asignado' => ['sometimes', Rule::in(array_keys(Incidencia::DEPARTAMENTO_LABELS))],
             'tecnico_id' => ['nullable', 'integer', 'exists:users,id'],
+            'tecnicos_convocados' => ['nullable', 'array'],
+            'tecnicos_convocados.*' => ['integer', 'exists:users,id'],
             'brigada_id' => ['nullable', 'integer', 'exists:brigadas,id'],
             'contacto_local' => ['nullable', 'string', 'max:100'],
             'telefono_local' => ['nullable', 'string', 'max:50'],
@@ -250,6 +260,8 @@ class IncidenciaApiController extends Controller
             'repuestos_sugeridos' => ['nullable', 'string'],
             'tiempo_estimado_horas' => ['nullable', 'numeric', 'min:0'],
             'requiere_visita_campo' => ['nullable', 'boolean'],
+            'satisfaccion_remota_estado' => ['nullable', Rule::in(array_keys(Incidencia::SATISFACCION_REMOTA_LABELS))],
+            'satisfaccion_remota_notas' => ['nullable', 'string'],
             'checklist_intervencion' => ['nullable', 'array'],
             'checklist_intervencion.*.fase' => ['nullable', 'string', 'max:100'],
             'checklist_intervencion.*.paso' => ['required_with:checklist_intervencion', 'string', 'max:255'],
@@ -264,8 +276,14 @@ class IncidenciaApiController extends Controller
             'acta_conformidad_firma_nombre' => ['nullable', 'string', 'max:255'],
             'acta_conformidad_notas' => ['nullable', 'string'],
             'resuelta_primera_visita' => ['nullable', 'boolean'],
+            'requiere_segunda_intervencion' => ['nullable', 'boolean'],
+            'escalada_nivel_3' => ['nullable', 'boolean'],
+            'nivel_3_departamento' => ['nullable', Rule::in(array_keys(Incidencia::NIVEL_3_LABELS))],
+            'nivel_3_notas' => ['nullable', 'string'],
             'causa_raiz_definitiva' => ['nullable', 'string'],
             'solucion' => ['nullable', 'string'],
+            'fecha_resolucion' => ['nullable', 'date'],
+            'notas_supervisor' => ['nullable', 'string'],
             'horas_centro_gestion' => ['nullable', 'numeric', 'min:0'],
             'horas_soporte_id' => ['nullable', 'numeric', 'min:0'],
             'horas_operaciones' => ['nullable', 'numeric', 'min:0'],
@@ -273,6 +291,7 @@ class IncidenciaApiController extends Controller
             'gasto_almuerzo' => ['nullable', 'numeric', 'min:0'],
             'costo_estimado' => ['nullable', 'numeric', 'min:0'],
             'monto_facturado' => ['nullable', 'numeric', 'min:0'],
+            'detalle_gastos' => ['nullable', 'string'],
             'conformidad_cliente' => ['nullable', 'boolean'],
             'confirmacion_cliente_via' => ['nullable', 'string', 'max:50'],
             'observaciones_cierre_comercial' => ['nullable', 'string'],
@@ -281,6 +300,7 @@ class IncidenciaApiController extends Controller
             'accion_correctiva' => ['nullable', 'string'],
             'es_reincidente' => ['nullable', 'boolean'],
             'actualizo_base_conocimiento' => ['nullable', 'boolean'],
+            'kb_origen_incidencia_id' => ['nullable', 'integer', 'exists:incidencias,id'],
             'kb_titulo' => ['nullable', 'string', 'max:255'],
             'kb_procedimiento' => ['nullable', 'string'],
             'propuesta_mejora' => ['nullable', 'string'],
@@ -292,20 +312,41 @@ class IncidenciaApiController extends Controller
             'accion_correctiva',
             'es_reincidente',
             'actualizo_base_conocimiento',
+            'kb_origen_incidencia_id',
             'kb_titulo',
             'kb_procedimiento',
             'propuesta_mejora',
         ];
         $camposCierreComercial = [
+            'gasto_transporte',
+            'gasto_almuerzo',
+            'costo_estimado',
+            'monto_facturado',
+            'detalle_gastos',
             'conformidad_cliente',
             'confirmacion_cliente_via',
             'observaciones_cierre_comercial',
         ];
-        $camposAsignacion = ['tecnico_id', 'brigada_id', 'departamento_asignado'];
+        $camposCierreTecnico = [
+            'causa_raiz_definitiva',
+            'solucion',
+            'fecha_resolucion',
+        ];
+        $camposCierreSupervisor = ['notas_supervisor'];
+        $camposSolicitarCampo = ['requiere_visita_campo', 'tecnicos_convocados'];
+        $camposVentanaHoraria = ['ventana_horaria'];
 
         $keys = array_keys($validated);
-        $soloAnalisis = !empty($keys) && empty(array_diff($keys, $camposAnalisis));
-        $soloCierre = !empty($keys) && empty(array_diff($keys, array_merge($camposCierreComercial, ['estado'])));
+        $camposOperativos = array_diff(
+            $keys,
+            $camposAnalisis,
+            $camposCierreComercial,
+            $camposCierreTecnico,
+            $camposCierreSupervisor,
+            $camposSolicitarCampo,
+            $camposVentanaHoraria,
+            ['estado', 'horas_centro_gestion', 'horas_soporte_id', 'horas_operaciones']
+        );
 
         if (array_key_exists('estado', $validated) && $validated['estado'] !== $incidencia->estado) {
             if (!IncidenciaAccess::canCambiarEstado($user, $incidencia, $validated['estado'])) {
@@ -316,11 +357,51 @@ class IncidenciaApiController extends Controller
         }
 
         if (!IncidenciaAccess::isSupervisorOrAdmin($user)) {
-            $tocaAnalisis = !empty(array_intersect($keys, $camposAnalisis));
-            if ($tocaAnalisis && !IncidenciaAccess::canAgregarAnalisisPostIncidente($user, $incidencia)) {
+            $tocaVentana = array_key_exists('ventana_horaria', $validated)
+                && trim((string) ($validated['ventana_horaria'] ?? '')) !== trim((string) ($incidencia->ventana_horaria ?? ''));
+            if ($tocaVentana && !IncidenciaAccess::canEditarVentanaHoraria($user)) {
+                return response()->json([
+                    'message' => 'Solo Comercial o Supervisor pueden modificar la ventana horaria.',
+                ], 403);
+            }
+
+            if (!empty(array_intersect($keys, $camposCierreSupervisor))) {
+                return response()->json([
+                    'message' => 'Solo el Supervisor o Administrador puede registrar el dictamen del supervisor.',
+                ], 403);
+            }
+
+            if (!empty(array_intersect($keys, $camposAnalisis)) && !IncidenciaAccess::canAgregarAnalisisPostIncidente($user, $incidencia)) {
                 return response()->json([
                     'message' => 'Solo puedes registrar el Análisis Post-Incidente cuando la incidencia esté Cerrada.',
                 ], 403);
+            }
+
+            if (!empty(array_intersect($keys, $camposSolicitarCampo)) && !IncidenciaAccess::canSolicitarCampo($user, $incidencia)) {
+                return response()->json([
+                    'message' => 'No tienes permisos para derivar a campo o convocar técnicos en esta incidencia.',
+                ], 403);
+            }
+
+            if (!empty(array_intersect($keys, $camposCierreTecnico)) && !IncidenciaAccess::canEditarCierreTecnico($user, $incidencia)) {
+                return response()->json([
+                    'message' => 'No tienes permisos para completar el cierre técnico de esta incidencia.',
+                ], 403);
+            }
+
+            $tocaCierreComercial = !empty(array_intersect($keys, $camposCierreComercial));
+            if ($tocaCierreComercial && !IncidenciaAccess::canEditarCierreComercial($user, $incidencia)) {
+                return response()->json([
+                    'message' => 'El cierre comercial solo puede ser completado por Comercial (tras el VºBº del Supervisor) o por un Supervisor.',
+                ], 403);
+            }
+
+            if ($tocaCierreComercial && IncidenciaAccess::canValidarCierre($user, $incidencia)) {
+                $validated['cerrado_por'] = $user->id;
+                $validated['confirmacion_cliente_fecha'] = now();
+                if (($validated['estado'] ?? null) === 'Cerrada' && !$incidencia->fecha_cierre) {
+                    $validated['fecha_cierre'] = now();
+                }
             }
 
             $tocaAsignacion = array_key_exists('tecnico_id', $validated)
@@ -331,41 +412,152 @@ class IncidenciaApiController extends Controller
                 ], 403);
             }
 
-            if ($soloAnalisis) {
-                // Comercial o Supervisor autorizado para Análisis Post-Incidente en Cerrada
-            } elseif ($soloCierre && IncidenciaAccess::canValidarCierre($user, $incidencia)) {
-                // Comercial validando el cierre tras revisión de Supervisor
-                $validated['cerrado_por'] = $user->id;
-                $validated['confirmacion_cliente_fecha'] = now();
-                if (($validated['estado'] ?? null) === 'Cerrada' && !$incidencia->fecha_cierre) {
-                    $validated['fecha_cierre'] = now();
-                }
-            } elseif (!IncidenciaAccess::canEditarDatos($user, $incidencia)) {
+            if (!empty($camposOperativos) && !IncidenciaAccess::canEditarDatos($user, $incidencia)) {
                 return response()->json([
                     'message' => IncidenciaAccess::isComercial($user)
-                        ? 'Esta incidencia ya fue aceptada por el técnico. Como Comercial solo puedes revisar su avance hasta validar el cierre y completar el Análisis Post-Incidente.'
+                        ? 'Esta incidencia ya fue aceptada por el técnico. Como Comercial solo puedes derivarla a campo, revisar su avance, completar el cierre comercial y registrar el Análisis Post-Incidente.'
                         : 'No tienes permisos para editar los datos de esta incidencia.',
                 ], 403);
             }
         }
 
-        if (array_key_exists('postmortem_completado', $validated) && $validated['postmortem_completado'] && !$incidencia->postmortem_completado) {
+        // Autocompletar procedimiento KB existente si se seleccionó kb_origen_incidencia_id
+        if (!empty($validated['actualizo_base_conocimiento']) && !empty($validated['kb_origen_incidencia_id'])) {
+            $origen = Incidencia::find($validated['kb_origen_incidencia_id']);
+            if ($origen) {
+                if (empty(trim((string) ($validated['kb_titulo'] ?? '')))) {
+                    $validated['kb_titulo'] = $origen->kb_titulo;
+                }
+                if (empty(trim((string) ($validated['kb_procedimiento'] ?? '')))) {
+                    $validated['kb_procedimiento'] = $origen->kb_procedimiento;
+                }
+            }
+        }
+
+        if (
+            IncidenciaAccess::canAgregarAnalisisPostIncidente($user, $incidencia)
+            && !empty(trim((string) ($validated['leccion_aprendida'] ?? $incidencia->leccion_aprendida)))
+            && !empty(trim((string) ($validated['accion_correctiva'] ?? $incidencia->accion_correctiva)))
+            && (!array_key_exists('postmortem_completado', $validated) || $validated['postmortem_completado'] === true)
+        ) {
+            $validated['postmortem_completado'] = true;
+            $validated['postmortem_fecha'] = $incidencia->postmortem_fecha ?: now();
+            $validated['postmortem_responsable_id'] = $incidencia->postmortem_responsable_id ?: $user->id;
+        } elseif (array_key_exists('postmortem_completado', $validated) && $validated['postmortem_completado'] && !$incidencia->postmortem_completado) {
             $validated['postmortem_fecha'] = now();
             $validated['postmortem_responsable_id'] = $user->id;
         }
 
-        $tecnicoAnterior = (int) ($incidencia->tecnico_id ?? 0);
-        $incidencia->update($validated);
+        if (array_key_exists('ventana_horaria', $validated) && empty(trim((string) ($validated['ventana_horaria'] ?? '')))) {
+            $validated['ventana_horaria'] = '09:00';
+        }
 
-        if (
-            array_key_exists('tecnico_id', $validated)
-            && !empty($incidencia->tecnico_id)
-            && (int) $incidencia->tecnico_id !== $tecnicoAnterior
-        ) {
-            $tecnico = User::find($incidencia->tecnico_id);
+        // Recalcular horas automáticamente a partir de las intervenciones registradas
+        $temp = clone $incidencia;
+        $temp->fill($validated);
+        $horas = $temp->calcularHorasAutomaticas();
+        $validated['horas_centro_gestion'] = $horas['horas_centro_gestion'];
+        $validated['horas_soporte_id'] = $horas['horas_soporte_id'];
+        $validated['horas_operaciones'] = $horas['horas_operaciones'];
+
+        $tecnicoAnterior = (int) ($incidencia->tecnico_id ?? 0);
+        $convocadosAnteriores = $incidencia->tecnicos_convocados_ids;
+        $requiereCampoAnterior = (bool) $incidencia->requiere_visita_campo;
+        $asignacionCompletaAnterior = $incidencia->tieneAsignacionCompleta();
+        $estadoAnterior = $incidencia->estado;
+
+        $incidencia->update($validated);
+        $incidencia->refresh();
+
+        $nuevoTecnicoId = (int) ($incidencia->tecnico_id ?? 0);
+        if ($nuevoTecnicoId > 0 && $nuevoTecnicoId !== $tecnicoAnterior) {
+            $tecnico = User::find($nuevoTecnicoId);
             if ($tecnico) {
                 IncidenciaNotificationService::notificarIncidenciaAsignada($incidencia, $tecnico, $user);
             }
+        }
+
+        // Notificar nuevos técnicos convocados adicionales
+        $nuevosConvocados = array_diff($incidencia->tecnicos_convocados_ids, $convocadosAnteriores);
+        foreach ($nuevosConvocados as $uid) {
+            if ($uid === $nuevoTecnicoId) {
+                continue;
+            }
+            $convocado = User::find($uid);
+            if ($convocado) {
+                IncidenciaNotificationService::notificarIncidenciaAsignada($incidencia, $convocado, $user);
+            }
+        }
+
+        // Activar OT automáticamente al completar Asignación o al derivar a Campo
+        $asignacionRecienCompletada = !$asignacionCompletaAnterior && $incidencia->tieneAsignacionCompleta();
+        $pasoACampo = !$requiereCampoAnterior && (bool) $incidencia->requiere_visita_campo;
+
+        if ($asignacionRecienCompletada && !$incidencia->requiere_visita_campo) {
+            $tieneOtDiag = $incidencia->ordenesTrabajo()->where('tipo_ot', 'diagnostico')->exists();
+            if (!$tieneOtDiag) {
+                $ot = OrdenTrabajo::create([
+                    'incidencia_id'        => $incidencia->id,
+                    'tipo_ot'              => 'diagnostico',
+                    'departamento_destino' => 'Soporte_ID',
+                    'especialista_id'      => $incidencia->tecnico_id,
+                    'brigada_id'           => $incidencia->brigada_id,
+                    'alcance'              => $incidencia->propuesta_solucion ?: $incidencia->diagnostico,
+                    'sla_objetivo_at'      => $incidencia->fecha_limite,
+                    'ventana_horaria'      => $incidencia->ventana_horaria,
+                    'contacto_sitio'       => $incidencia->contacto_local,
+                    'telefono_sitio'       => $incidencia->telefono_local,
+                    'es_retroactiva'       => (bool) $incidencia->es_retroactiva,
+                ]);
+                $incidencia->registrarDocumento(
+                    2,
+                    'ot',
+                    "Orden de Trabajo {$ot->numero_ot} (Diagnóstico remoto)",
+                    'Activada automáticamente al completar Asignación (API / Móvil). Sin checklist ni materiales.',
+                    null,
+                    true
+                );
+                IncidenciaNotificationService::notificarOtEmitida($ot, $user);
+            }
+        } elseif (($pasoACampo || ($asignacionRecienCompletada && $incidencia->requiere_visita_campo)) && !in_array($incidencia->estado, ['Cerrada', 'Cancelada'], true)) {
+            $tieneOtCampo = $incidencia->ordenesTrabajo()->where('tipo_ot', 'campo')->exists();
+            if (!$tieneOtCampo) {
+                $ot = OrdenTrabajo::create([
+                    'incidencia_id'        => $incidencia->id,
+                    'tipo_ot'              => 'campo',
+                    'departamento_destino' => 'Operacion_Instalaciones',
+                    'especialista_id'      => $incidencia->tecnico_id,
+                    'brigada_id'           => $incidencia->brigada_id,
+                    'alcance'              => $incidencia->propuesta_solucion ?: ($incidencia->diagnostico ?: $incidencia->descripcion),
+                    'sla_objetivo_at'      => $incidencia->fecha_limite,
+                    'ventana_horaria'      => $incidencia->ventana_horaria,
+                    'contacto_sitio'       => $incidencia->contacto_local,
+                    'telefono_sitio'       => $incidencia->telefono_local,
+                    'es_retroactiva'       => (bool) $incidencia->es_retroactiva,
+                ]);
+                $incidencia->registrarDocumento(
+                    4,
+                    'ot',
+                    "Orden de Trabajo {$ot->numero_ot} (Intervención en Campo)",
+                    'Activada con Checklist de Intervención y Registro de Materiales (API / Móvil).',
+                    null,
+                    true
+                );
+                IncidenciaNotificationService::notificarOtEmitida($ot, $user);
+            }
+        }
+
+        if ($incidencia->estado !== $estadoAnterior) {
+            $incidencia->registrarDocumento(
+                $incidencia->tramo_actual,
+                'ticket',
+                'Avance automático del flujo (API / Móvil)',
+                (Incidencia::ESTADO_LABELS[$estadoAnterior] ?? $estadoAnterior)
+                    . ' → ' . (Incidencia::ESTADO_LABELS[$incidencia->estado] ?? $incidencia->estado)
+                    . ' · Por: ' . ($user?->name ?? 'Usuario'),
+                null,
+                false
+            );
         }
 
         $incidencia->load(['cliente', 'ubicacion', 'servicio', 'tecnico', 'brigada', 'ordenesTrabajo', 'documentos']);
@@ -401,6 +593,11 @@ class IncidenciaApiController extends Controller
 
         if ($anterior !== $nuevo) {
             $updates = ['estado' => $nuevo];
+            $extra = '';
+            if ($nuevo === 'Pendiente') {
+                $updates = array_merge($updates, Incidencia::camposResetSinAsignar());
+                $extra = ' · Se limpiaron los datos de distribución y SLA.';
+            }
             if (!empty($validated['notas_supervisor']) && IncidenciaAccess::isSupervisorOrAdmin($user)) {
                 $updates['notas_supervisor'] = $validated['notas_supervisor'];
             }
@@ -424,7 +621,8 @@ class IncidenciaApiController extends Controller
                 'Cambio de estado (API / Móvil)',
                 (Incidencia::ESTADO_LABELS[$anterior] ?? $anterior)
                     . ' → ' . (Incidencia::ESTADO_LABELS[$nuevo] ?? $nuevo)
-                    . ' · Por: ' . ($user->name ?? 'Usuario'),
+                    . ' · Por: ' . ($user->name ?? 'Usuario')
+                    . $extra,
                 null,
                 false
             );
@@ -453,6 +651,7 @@ class IncidenciaApiController extends Controller
         $inc->loadMissing('ordenesTrabajo');
         $data = $inc->toArray();
         $data['tramo_actual'] = $inc->tramo_actual;
+        $data['etapa_label'] = $inc->etapa_label;
         $data['prioridad_etiqueta'] = $inc->prioridad_etiqueta;
         $data['esta_vencida'] = $inc->esta_vencida;
         $data['horas_restantes'] = $inc->horas_restantes;
@@ -466,6 +665,10 @@ class IncidenciaApiController extends Controller
         $data['puede_tomar'] = IncidenciaAccess::canTomar($user, $inc);
         $data['puede_editar'] = IncidenciaAccess::canEditarDatos($user, $inc);
         $data['puede_asignar'] = IncidenciaAccess::canAsignar($user, $inc);
+        $data['puede_solicitar_campo'] = IncidenciaAccess::canSolicitarCampo($user, $inc);
+        $data['puede_editar_cierre_tecnico'] = IncidenciaAccess::canEditarCierreTecnico($user, $inc);
+        $data['puede_editar_cierre_comercial'] = IncidenciaAccess::canEditarCierreComercial($user, $inc);
+        $data['puede_editar_cierre_supervisor'] = IncidenciaAccess::canEditarCierreSupervisor($user);
         $data['puede_validar_cierre'] = IncidenciaAccess::canValidarCierre($user, $inc);
         $data['puede_analisis_post_incidente'] = IncidenciaAccess::canAgregarAnalisisPostIncidente($user, $inc);
 

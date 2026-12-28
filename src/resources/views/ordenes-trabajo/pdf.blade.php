@@ -324,6 +324,16 @@
         } elseif ($incidencia?->tipo) {
             $servicioDetalle = str_replace('_', ' ', (string) $incidencia->tipo);
         }
+
+        $esOtCampo = in_array($ot->tipo_ot, ['campo', 'reprogramacion'], true)
+            || ($ot->tipo_ot === 'retroactiva' && ($incidencia?->requiere_visita_campo ?? true));
+
+        $convocadosIds = $incidencia?->tecnicos_convocados_ids ?? [];
+        $convocadosNombres = !empty($convocadosIds)
+            ? \App\Models\User::whereIn('id', $convocadosIds)->pluck('name')->implode(', ')
+            : null;
+
+        $satisfaccionRemotaLabel = \App\Models\Incidencia::SATISFACCION_REMOTA_LABELS[$incidencia?->satisfaccion_remota_estado ?? 'pendiente'] ?? 'Pendiente';
     @endphp
 
     {{-- Fixed Footer (all pages) --}}
@@ -353,7 +363,7 @@
             </td>
             <td style="width: 42%; vertical-align: middle;">
                 <div class="ot-box">
-                    <div class="ot-box-label">Orden de Trabajo (OT) · Hoja 1 de 2</div>
+                    <div class="ot-box-label">Orden de Trabajo (OT) · {{ $esOtCampo ? 'Hoja 1 de 2' : 'Acción Remota' }}</div>
                     <div class="ot-box-num mono">{{ $ot->numero_ot }}</div>
                     <div style="margin-top: 2px;">
                         <span class="badge {{ $estadoBadgeClass }}">{{ $estadoOtLabel }}</span>
@@ -437,6 +447,14 @@
                 <span class="field-val">{{ $ot->brigada?->nombre ?? '—' }}</span>
             </td>
         </tr>
+        @if($convocadosNombres)
+            <tr>
+                <td colspan="4">
+                    <span class="field-label">Técnicos / Especialistas Convocados</span>
+                    <span class="field-val">{{ $convocadosNombres }}</span>
+                </td>
+            </tr>
+        @endif
         <tr>
             <td>
                 <span class="field-label">SLA Objetivo</span>
@@ -487,96 +505,154 @@
         @endif
     </div>
 
-    {{-- 4. Checklist de Intervención (3 Fases) --}}
-    <div class="section-title">4. Checklist de Intervención</div>
-    <table class="data-table checklist-table">
-        <thead>
-            <tr>
-                <th style="width: 7%;" class="text-center">OK</th>
-                <th style="width: 55%;">Punto de Verificación</th>
-                <th style="width: 38%;">Observaciones</th>
-            </tr>
-        </thead>
-        <tbody>
-            @foreach($fases as $nombreFase => $pasosFase)
-                <tr class="phase-row">
-                    <td colspan="3">{{ $nombreFase }}</td>
+    @if($esOtCampo)
+        {{-- 4. Checklist de Intervención (3 Fases) --}}
+        <div class="section-title">4. Checklist de Intervención</div>
+        <table class="data-table checklist-table">
+            <thead>
+                <tr>
+                    <th style="width: 7%;" class="text-center">OK</th>
+                    <th style="width: 55%;">Punto de Verificación</th>
+                    <th style="width: 38%;">Observaciones</th>
                 </tr>
-                @foreach($pasosFase as $pasoLabel)
-                    @php
-                        $match = $savedMap[mb_strtolower($pasoLabel)] ?? null;
-                        $hecho = $match['completado'] ?? false;
-                        $nota = $match['notas'] ?? '';
-                    @endphp
-                    <tr>
-                        <td class="text-center">
-                            <span class="checkbox">{{ $hecho ? 'X' : '' }}</span>
+            </thead>
+            <tbody>
+                @foreach($fases as $nombreFase => $pasosFase)
+                    <tr class="phase-row">
+                        <td colspan="3">{{ $nombreFase }}</td>
+                    </tr>
+                    @foreach($pasosFase as $pasoLabel)
+                        @php
+                            $match = $savedMap[mb_strtolower($pasoLabel)] ?? null;
+                            $hecho = $match['completado'] ?? false;
+                            $nota = $match['notas'] ?? '';
+                        @endphp
+                        <tr>
+                            <td class="text-center">
+                                <span class="checkbox">{{ $hecho ? 'X' : '' }}</span>
+                            </td>
+                            <td>{{ $pasoLabel }}</td>
+                            <td>{{ $nota }}</td>
+                        </tr>
+                    @endforeach
+                @endforeach
+            </tbody>
+        </table>
+
+        {{-- ════════════════════════════════════════════════════════════════ --}}
+        {{-- HOJA 2: MATERIALES, RESULTADO, NOTA TÉCNICA Y FIRMAS            --}}
+        {{-- ════════════════════════════════════════════════════════════════ --}}
+        <div class="page-break"></div>
+
+        <table class="p2-header">
+            <tr>
+                <td>
+                    <strong style="color: #0284c7; font-size: 11px;">Dataplus S.R.L.</strong>
+                    &nbsp;·&nbsp; Orden de Trabajo <strong class="mono">{{ $ot->numero_ot }}</strong>
+                    @if($incidencia)
+                        &nbsp;·&nbsp; Ticket <strong class="mono">{{ $incidencia->codigo }}</strong>
+                    @endif
+                    &nbsp;·&nbsp; Cliente: <strong>{{ $incidencia?->cliente?->nombre ?? 'N/A' }}</strong>
+                </td>
+                <td class="text-right muted bold" style="text-transform: uppercase; font-size: 7.5px;">
+                    Hoja 2 de 2
+                </td>
+            </tr>
+        </table>
+
+        {{-- 5. Registro de Materiales y Repuestos Utilizados --}}
+        <div class="section-title" style="margin-top: 2px;">5. Registro de Materiales y Repuestos Utilizados</div>
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th style="width: 6%;" class="text-center">#</th>
+                    <th style="width: 44%;">Descripción / Material / Repuesto</th>
+                    <th style="width: 24%;">Serial / Código</th>
+                    <th style="width: 11%;" class="text-center">Cant.</th>
+                    <th style="width: 15%;" class="text-right">Costo Unit.</th>
+                </tr>
+            </thead>
+            <tbody>
+                @php $rowNum = 1; @endphp
+                @foreach($materiales as $mat)
+                    <tr class="mat-row">
+                        <td class="text-center muted mono">{{ $rowNum++ }}</td>
+                        <td>{{ $mat['nombre'] ?? $mat['descripcion'] ?? 'Material' }}</td>
+                        <td class="mono">{{ $mat['serial'] ?? '—' }}</td>
+                        <td class="text-center mono">{{ $mat['cantidad'] ?? 1 }}</td>
+                        <td class="text-right mono">
+                            {{ isset($mat['costo_unitario']) ? number_format((float) $mat['costo_unitario'], 2) : '—' }}
                         </td>
-                        <td>{{ $pasoLabel }}</td>
-                        <td>{{ $nota }}</td>
                     </tr>
                 @endforeach
-            @endforeach
-        </tbody>
-    </table>
-
-    {{-- ════════════════════════════════════════════════════════════════ --}}
-    {{-- HOJA 2: MATERIALES, RESULTADO, NOTA TÉCNICA Y FIRMAS            --}}
-    {{-- ════════════════════════════════════════════════════════════════ --}}
-    <div class="page-break"></div>
-
-    <table class="p2-header">
-        <tr>
-            <td>
-                <strong style="color: #0284c7; font-size: 11px;">Dataplus S.R.L.</strong>
-                &nbsp;·&nbsp; Orden de Trabajo <strong class="mono">{{ $ot->numero_ot }}</strong>
-                @if($incidencia)
-                    &nbsp;·&nbsp; Ticket <strong class="mono">{{ $incidencia->codigo }}</strong>
-                @endif
-                &nbsp;·&nbsp; Cliente: <strong>{{ $incidencia?->cliente?->nombre ?? 'N/A' }}</strong>
-            </td>
-            <td class="text-right muted bold" style="text-transform: uppercase; font-size: 7.5px;">
-                Hoja 2 de 2
-            </td>
-        </tr>
-    </table>
-
-    {{-- 5. Registro de Materiales y Repuestos Utilizados --}}
-    <div class="section-title" style="margin-top: 2px;">5. Registro de Materiales y Repuestos Utilizados</div>
-    <table class="data-table">
-        <thead>
-            <tr>
-                <th style="width: 6%;" class="text-center">#</th>
-                <th style="width: 44%;">Descripción / Material / Repuesto</th>
-                <th style="width: 24%;">Serial / Código</th>
-                <th style="width: 11%;" class="text-center">Cant.</th>
-                <th style="width: 15%;" class="text-right">Costo Unit.</th>
-            </tr>
-        </thead>
-        <tbody>
-            @php $rowNum = 1; @endphp
-            @foreach($materiales as $mat)
-                <tr class="mat-row">
-                    <td class="text-center muted mono">{{ $rowNum++ }}</td>
-                    <td>{{ $mat['nombre'] ?? $mat['descripcion'] ?? 'Material' }}</td>
-                    <td class="mono">{{ $mat['serial'] ?? '—' }}</td>
-                    <td class="text-center mono">{{ $mat['cantidad'] ?? 1 }}</td>
-                    <td class="text-right mono">
-                        {{ isset($mat['costo_unitario']) ? number_format((float) $mat['costo_unitario'], 2) : '—' }}
+                @for($i = 0; $i < $blankMatRows; $i++)
+                    <tr class="mat-row">
+                        <td class="text-center muted mono">{{ $rowNum++ }}</td>
+                        <td></td>
+                        <td></td>
+                        <td></td>
+                        <td></td>
+                    </tr>
+                @endfor
+            </tbody>
+        </table>
+    @else
+        {{-- OT de Diagnóstico / Acción Remota: sin Checklist ni Materiales --}}
+        <div class="section-title">4. Diagnóstico Remoto y Satisfacción del Cliente</div>
+        <div class="text-block">
+            @if($incidencia?->diagnostico)
+                <div style="margin-bottom: 4px;">
+                    <span class="field-label">Informe Diagnóstico / Síntomas Reproducidos</span>
+                    <div>{{ $incidencia->diagnostico }}</div>
+                </div>
+            @endif
+            @if($incidencia?->propuesta_solucion)
+                <div style="margin-bottom: 4px; border-top: 1px dashed #cbd5e1; padding-top: 3px;">
+                    <span class="field-label">Propuesta de Solución / Solución Aplicada</span>
+                    <div>{{ $incidencia->propuesta_solucion }}</div>
+                </div>
+            @endif
+            <table class="info-table" style="margin-top: 5px; margin-bottom: 0;">
+                <tr>
+                    <td style="width: 35%;">
+                        <span class="field-label">Tiempo Estimado</span>
+                        <span class="field-val mono">{{ $incidencia?->tiempo_estimado_horas !== null ? $incidencia->tiempo_estimado_horas . ' h' : '—' }}</span>
+                    </td>
+                    <td style="width: 35%;">
+                        <span class="field-label">Satisfacción del Cliente</span>
+                        <span class="field-val bold">{{ $satisfaccionRemotaLabel }}</span>
+                    </td>
+                    <td style="width: 30%;">
+                        <span class="field-label">Evidencia Adjunta</span>
+                        <span class="field-val">{{ !empty($incidencia?->satisfaccion_remota_evidencia) ? 'Sí (archivo adjunto)' : 'Pendiente' }}</span>
                     </td>
                 </tr>
-            @endforeach
-            @for($i = 0; $i < $blankMatRows; $i++)
-                <tr class="mat-row">
-                    <td class="text-center muted mono">{{ $rowNum++ }}</td>
-                    <td></td>
-                    <td></td>
-                    <td></td>
-                    <td></td>
-                </tr>
-            @endfor
-        </tbody>
-    </table>
+                @if($incidencia?->satisfaccion_remota_notas)
+                    <tr>
+                        <td colspan="3">
+                            <span class="field-label">Observaciones</span>
+                            <span class="field-val">{{ $incidencia->satisfaccion_remota_notas }}</span>
+                        </td>
+                    </tr>
+                @endif
+            </table>
+        </div>
+    @endif
+
+    @if($incidencia?->escalada_nivel_3 || $incidencia?->requiere_segunda_intervencion)
+        <div class="section-title">Escalamiento / Seguimiento Especial</div>
+        <div class="text-block">
+            @if($incidencia?->requiere_segunda_intervencion)
+                <div><strong>Requiere segunda intervención en campo.</strong></div>
+            @endif
+            @if($incidencia?->escalada_nivel_3)
+                <div><strong>Escalada a Nivel 3:</strong> {{ \App\Models\Incidencia::NIVEL_3_LABELS[$incidencia->nivel_3_departamento] ?? 'Por definir' }}</div>
+            @endif
+            @if($incidencia?->nivel_3_notas)
+                <div style="margin-top: 3px;">{{ $incidencia->nivel_3_notas }}</div>
+            @endif
+        </div>
+    @endif
 
     {{-- 6. Resultado y Escalamiento --}}
     <div class="section-title">6. Resultado de la Visita / Escalamiento o Reprogramación</div>

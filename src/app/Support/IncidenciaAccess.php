@@ -10,11 +10,12 @@ use Illuminate\Database\Eloquent\Builder;
 /**
  * Fuente única de verdad para permisos por rol en el flujo de Incidencias y OTs:
  * - Supervisor / Admin: control total en todo momento sobre incidencias, OTs y documentos.
- * - Comercial: crea incidencias (vía directa o triaje); al ser aceptada por el técnico
- *   solo puede revisar el curso hasta validar el cierre y registrar el Análisis Post-Incidente.
- *   Solo puede descargar/imprimir OTs y documentos cuando la incidencia está Cerrada.
- * - Técnico / Especialista: visualiza incidencias aceptadas/disponibles o asignadas a él,
- *   puede tomarlas o recibir asignación, las culmina, completa documentos y descarga/imprime OTs acusadas.
+ * - Comercial: crea incidencias (vía directa o formal); al ser aceptada por el técnico
+ *   puede derivar a campo, revisar el curso, completar el cierre comercial y registrar
+ *   el Análisis Post-Incidente. Solo descarga/imprime OTs cuando la incidencia está Cerrada.
+ * - Técnico / Especialista: visualiza incidencias aceptadas/disponibles, asignadas o
+ *   donde fue convocado; puede tomarlas, completar diagnóstico/campo/cierre técnico
+ *   y descargar/imprimir OTs acusadas.
  */
 class IncidenciaAccess
 {
@@ -96,6 +97,23 @@ class IncidenciaAccess
         return 'lectura';
     }
 
+    public static function esTecnicoInvolucrado(?User $user, Incidencia $incidencia): bool
+    {
+        if (!$user) {
+            return false;
+        }
+
+        if ((int) $incidencia->tecnico_id === (int) $user->id) {
+            return true;
+        }
+
+        if ($incidencia->estaConvocado($user)) {
+            return true;
+        }
+
+        return $incidencia->ordenesTrabajo->contains(fn ($ot) => (int) $ot->especialista_id === (int) $user->id);
+    }
+
     public static function canCrear(?User $user = null): bool
     {
         $user = $user ?? auth()->user();
@@ -141,6 +159,33 @@ class IncidenciaAccess
         return false;
     }
 
+    public static function canEditarVentanaHoraria(?User $user = null): bool
+    {
+        $user = $user ?? auth()->user();
+        return static::isSupervisorOrAdmin($user) || static::isComercial($user);
+    }
+
+    public static function canSolicitarCampo(?User $user, ?Incidencia $incidencia): bool
+    {
+        $user = $user ?? auth()->user();
+        if (!$user) {
+            return false;
+        }
+        if (static::isSupervisorOrAdmin($user)) {
+            return true;
+        }
+        if ($incidencia && in_array($incidencia->estado, ['Cerrada', 'Cancelada'], true)) {
+            return false;
+        }
+        if (static::isComercial($user)) {
+            return true;
+        }
+        if (static::isTecnico($user)) {
+            return $incidencia === null || static::esTecnicoInvolucrado($user, $incidencia);
+        }
+        return false;
+    }
+
     public static function canEditarDatos(?User $user, ?Incidencia $incidencia): bool
     {
         $user = $user ?? auth()->user();
@@ -152,13 +197,11 @@ class IncidenciaAccess
             return true;
         }
 
-        // Creación de nuevo registro
         if ($incidencia === null) {
             return static::canCrear($user);
         }
 
         if (static::isComercial($user)) {
-            // Comercial solo edita antes de que la incidencia sea aceptada por el técnico
             return !$incidencia->fueAceptadaPorTecnico();
         }
 
@@ -166,11 +209,46 @@ class IncidenciaAccess
             if (in_array($incidencia->estado, ['Cerrada', 'Cancelada', 'Registro_Diferido'], true)) {
                 return false;
             }
-            return (int) $incidencia->tecnico_id === (int) $user->id
-                || $incidencia->ordenesTrabajo->contains(fn ($ot) => (int) $ot->especialista_id === (int) $user->id);
+            return static::esTecnicoInvolucrado($user, $incidencia);
         }
 
         return false;
+    }
+
+    public static function canEditarCierreTecnico(?User $user, ?Incidencia $incidencia): bool
+    {
+        $user = $user ?? auth()->user();
+        if (!$user || !$incidencia) {
+            return false;
+        }
+        if (static::isSupervisorOrAdmin($user)) {
+            return true;
+        }
+        if (static::isTecnico($user)) {
+            return !in_array($incidencia->estado, ['Cerrada', 'Cancelada', 'Registro_Diferido'], true)
+                && static::esTecnicoInvolucrado($user, $incidencia);
+        }
+        return false;
+    }
+
+    public static function canEditarCierreComercial(?User $user, ?Incidencia $incidencia): bool
+    {
+        $user = $user ?? auth()->user();
+        if (!$user || !$incidencia) {
+            return false;
+        }
+        if (static::isSupervisorOrAdmin($user)) {
+            return true;
+        }
+        if (static::isComercial($user)) {
+            return in_array($incidencia->estado, ['Revisada_Supervisor', 'Cerrada'], true);
+        }
+        return false;
+    }
+
+    public static function canEditarCierreSupervisor(?User $user): bool
+    {
+        return static::isSupervisorOrAdmin($user ?? auth()->user());
     }
 
     public static function canCambiarEstado(?User $user = null, ?Incidencia $incidencia = null, ?string $nuevoEstado = null): bool
@@ -186,16 +264,14 @@ class IncidenciaAccess
 
         if (static::isComercial($user)) {
             if ($incidencia === null) {
-                return false; // En general no tiene control libre del Kanban
+                return false;
             }
 
-            // Antes de ser aceptada: puede formalizar vía directa o cancelar
             if (!$incidencia->fueAceptadaPorTecnico()) {
                 return $nuevoEstado === null
                     || in_array($nuevoEstado, ['Registro_Diferido', 'Pendiente', 'Cancelada'], true);
             }
 
-            // Una vez revisada por el supervisor: solo puede validar cierre → Cerrada
             if ($incidencia->estado === 'Revisada_Supervisor') {
                 return $nuevoEstado === null || $nuevoEstado === 'Cerrada';
             }
@@ -204,10 +280,7 @@ class IncidenciaAccess
         }
 
         if (static::isTecnico($user) && $incidencia !== null) {
-            $esSuya = (int) $incidencia->tecnico_id === (int) $user->id
-                || $incidencia->ordenesTrabajo->contains(fn ($ot) => (int) $ot->especialista_id === (int) $user->id);
-
-            if (!$esSuya) {
+            if (!static::esTecnicoInvolucrado($user, $incidencia)) {
                 return false;
             }
 
@@ -265,8 +338,7 @@ class IncidenciaAccess
             if (in_array($incidencia->estado, ['Cerrada', 'Cancelada'], true)) {
                 return false;
             }
-            return (int) $incidencia->tecnico_id === (int) $user->id
-                || $incidencia->ordenesTrabajo->contains(fn ($ot) => (int) $ot->especialista_id === (int) $user->id);
+            return static::esTecnicoInvolucrado($user, $incidencia);
         }
 
         if (static::isComercial($user)) {
@@ -276,12 +348,6 @@ class IncidenciaAccess
         return false;
     }
 
-    /**
-     * Regla exacta de descarga e impresión de Orden de Trabajo (PDF / Imprimir):
-     * - Supervisor / Admin: siempre habilitado (control total).
-     * - Comercial: solo cuando la incidencia está Cerrada.
-     * - Técnico / Especialista: solo cuando la OT ha sido acusada.
-     */
     public static function canDescargarOImprimirOt(?User $user, OrdenTrabajo $ot): bool
     {
         $user = $user ?? auth()->user();
@@ -324,12 +390,6 @@ class IncidenciaAccess
         return 'No tienes permisos para descargar o imprimir esta Orden de Trabajo.';
     }
 
-    /**
-     * Filtra las incidencias visibles según el rol:
-     * - Supervisor / Admin y Comercial: ven todas las incidencias.
-     * - Técnico / Especialista: solo ven incidencias aceptadas/formalizadas (no Registro_Diferido)
-     *   que estén sin asignar (disponibles para tomar) o asignadas a ellos.
-     */
     public static function scopeQueryForUser(Builder $query, ?User $user): Builder
     {
         $user = $user ?? auth()->user();
@@ -338,12 +398,15 @@ class IncidenciaAccess
         }
 
         if (static::isTecnico($user)) {
+            $uid = (int) $user->id;
             return $query
                 ->where('estado', '!=', 'Registro_Diferido')
-                ->where(function (Builder $q) use ($user) {
+                ->where(function (Builder $q) use ($uid) {
                     $q->whereNull('tecnico_id')
-                        ->orWhere('tecnico_id', $user->id)
-                        ->orWhereHas('ordenesTrabajo', fn (Builder $ot) => $ot->where('especialista_id', $user->id));
+                        ->orWhere('tecnico_id', $uid)
+                        ->orWhereJsonContains('tecnicos_convocados', $uid)
+                        ->orWhereJsonContains('tecnicos_convocados', (string) $uid)
+                        ->orWhereHas('ordenesTrabajo', fn (Builder $ot) => $ot->where('especialista_id', $uid));
                 });
         }
 

@@ -142,43 +142,43 @@ class ListIncidencias extends ListRecords
                 ->badge($base()->count())
                 ->extraAttributes($this->tooltipAttr('Muestra las incidencias visibles según tu rol.')),
 
-            'via_directa' => Tab::make('0. Vía Directa')
+            'via_directa' => Tab::make('Vía Directa')
                 ->badge($base()->where('estado', 'Registro_Diferido')->count())
                 ->badgeColor('warning')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Registro_Diferido'))
                 ->extraAttributes($this->tooltipAttr('Avisos recibidos directo del dueño, pendientes de formalizar en ≤24 h.')),
 
-            'triaje' => Tab::make('1. Triaje CG')
+            'sin_asignar' => Tab::make('Sin Asignar')
                 ->badge($base()->where('estado', 'Pendiente')->count())
                 ->badgeColor('gray')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Pendiente'))
-                ->extraAttributes($this->tooltipAttr('Tickets recién abiertos pendientes de clasificar y asignar SLA.')),
+                ->extraAttributes($this->tooltipAttr('Incidencias pendientes de asignación y diagnóstico.')),
 
-            'distribucion' => Tab::make('2. Distribución / OT')
+            'distribucion' => Tab::make('Asignada')
                 ->badge($base()->where('estado', 'Asignada')->count())
                 ->badgeColor('info')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Asignada'))
-                ->extraAttributes($this->tooltipAttr('Tickets asignados con Orden de Trabajo emitida al departamento.')),
+                ->extraAttributes($this->tooltipAttr('Incidencias asignadas con responsable o en espera de diagnóstico.')),
 
-            'diagnostico' => Tab::make('3. Diagnóstico I+D')
+            'diagnostico' => Tab::make('Diagnóstico Técnico')
                 ->badge($base()->where('estado', 'En_Diagnostico')->count())
                 ->badgeColor('info')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'En_Diagnostico'))
-                ->extraAttributes($this->tooltipAttr('Incidencias en análisis técnico remoto o pruebas por Soporte I+D.')),
+                ->extraAttributes($this->tooltipAttr('Incidencias en análisis técnico remoto o diagnóstico.')),
 
-            'campo' => Tab::make('4. Campo / Reprog.')
+            'campo' => Tab::make('Intervención en Campo')
                 ->badge($base()->whereIn('estado', ['En_Progreso', 'En_Espera'])->count())
                 ->badgeColor('warning')
                 ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['En_Progreso', 'En_Espera']))
-                ->extraAttributes($this->tooltipAttr('Intervenciones en sitio o reprogramadas tras la primera visita.')),
+                ->extraAttributes($this->tooltipAttr('Intervenciones en sitio, reprogramadas o escaladas a Nivel 3.')),
 
-            'cierre' => Tab::make('5. VºBº / Cierre')
+            'cierre' => Tab::make('Cierre')
                 ->badge($base()->whereIn('estado', ['Resuelta', 'Revisada_Supervisor'])->count())
                 ->badgeColor('primary')
                 ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['Resuelta', 'Revisada_Supervisor']))
-                ->extraAttributes($this->tooltipAttr('Incidencias resueltas pendientes de revisión y cierre comercial.')),
+                ->extraAttributes($this->tooltipAttr('Incidencias resueltas pendientes de dictamen supervisor y cierre comercial.')),
 
-            'postmortem' => Tab::make('6. Cerradas / Post-Incidente')
+            'postmortem' => Tab::make('Cerradas / Post-Incidente')
                 ->badge($base()->where('estado', 'Cerrada')->count())
                 ->badgeColor('success')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Cerrada'))

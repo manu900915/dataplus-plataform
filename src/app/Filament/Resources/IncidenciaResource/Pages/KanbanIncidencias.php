@@ -132,9 +132,12 @@ class KanbanIncidencias extends Page
 
         $updates = ['estado' => $nuevoEstado];
 
-        if ($nuevoEstado === 'Pendiente' && !$incidencia->formalizado_en_cg_at) {
-            $updates['formalizado_en_cg_at'] = now();
-            $updates['formalizado_por'] = auth()->id();
+        if ($nuevoEstado === 'Pendiente') {
+            $updates = array_merge($updates, Incidencia::camposResetSinAsignar());
+            if (!$incidencia->formalizado_en_cg_at) {
+                $updates['formalizado_en_cg_at'] = now();
+                $updates['formalizado_por'] = auth()->id();
+            }
         }
         if ($nuevoEstado === 'Asignada' && !$incidencia->fecha_asignacion) {
             $updates['fecha_asignacion'] = now();
@@ -156,19 +159,22 @@ class KanbanIncidencias extends Page
         $etiquetaAnt = Incidencia::ESTADO_LABELS[$estadoAnterior] ?? $estadoAnterior;
         $etiquetaNueva = Incidencia::ESTADO_LABELS[$nuevoEstado] ?? $nuevoEstado;
         $usuario = auth()->user()?->name ?? 'Usuario';
+        $detalleExtra = $nuevoEstado === 'Pendiente'
+            ? ' · Se limpiaron los datos de distribución y SLA.'
+            : '';
 
         $incidencia->registrarDocumento(
             $incidencia->tramo_actual,
             'ticket',
             "Cambio de estado en Kanban",
-            "{$etiquetaAnt} → {$etiquetaNueva} · Por: {$usuario}",
+            "{$etiquetaAnt} → {$etiquetaNueva} · Por: {$usuario}{$detalleExtra}",
             null,
             false
         );
 
         Notification::make()
             ->title("{$incidencia->codigo} actualizada")
-            ->body("Nuevo estado: {$etiquetaNueva}")
+            ->body("Nuevo estado: {$etiquetaNueva}{$detalleExtra}")
             ->success()
             ->send();
     }
@@ -212,7 +218,7 @@ class KanbanIncidencias extends Page
             [
                 'key' => 'Registro_Diferido',
                 'target_estado' => 'Registro_Diferido',
-                'title' => '0 · Vía Directa',
+                'title' => 'Vía Directa',
                 'subtitle' => 'Por formalizar ≤24 h',
                 'color' => '#f59e0b',
                 'items' => $items->where('estado', 'Registro_Diferido')->values(),
@@ -220,40 +226,40 @@ class KanbanIncidencias extends Page
             [
                 'key' => 'Pendiente',
                 'target_estado' => 'Pendiente',
-                'title' => '1 · Triaje CG',
-                'subtitle' => 'Clasificación y SLA',
+                'title' => 'Sin Asignar',
+                'subtitle' => 'Sin distribución ni SLA',
                 'color' => '#94a3b8',
                 'items' => $items->where('estado', 'Pendiente')->values(),
             ],
             [
                 'key' => 'Asignada',
                 'target_estado' => 'Asignada',
-                'title' => '2 · Distribución / OT',
-                'subtitle' => 'OT emitida al dpto.',
+                'title' => 'Asignada',
+                'subtitle' => 'En espera de diagnóstico',
                 'color' => '#38bdf8',
                 'items' => $items->where('estado', 'Asignada')->values(),
             ],
             [
                 'key' => 'En_Diagnostico',
                 'target_estado' => 'En_Diagnostico',
-                'title' => '3 · Diagnóstico I+D',
-                'subtitle' => 'Análisis remoto / logs',
+                'title' => 'Diagnóstico Técnico',
+                'subtitle' => 'Análisis remoto / plan',
                 'color' => '#818cf8',
                 'items' => $items->where('estado', 'En_Diagnostico')->values(),
             ],
             [
                 'key' => 'En_Progreso',
                 'target_estado' => 'En_Progreso',
-                'title' => '4 · Campo / Espera',
-                'subtitle' => 'Intervención o reprog.',
+                'title' => 'Intervención en Campo',
+                'subtitle' => 'En sitio / reprogramada',
                 'color' => '#2dd4bf',
                 'items' => $items->whereIn('estado', ['En_Progreso', 'En_Espera'])->values(),
             ],
             [
                 'key' => 'Resuelta',
                 'target_estado' => 'Resuelta',
-                'title' => '5 · VºBº / Cierre',
-                'subtitle' => 'Resuelta / Revisada',
+                'title' => 'Cierre',
+                'subtitle' => 'Culminada / VºBº supervisor',
                 'color' => '#22d3ee',
                 'items' => $items->whereIn('estado', ['Resuelta', 'Revisada_Supervisor'])->values(),
             ],
@@ -263,8 +269,8 @@ class KanbanIncidencias extends Page
             $columns[] = [
                 'key' => 'Cerrada',
                 'target_estado' => 'Cerrada',
-                'title' => '6 · Cerrada / Cancel.',
-                'subtitle' => 'Finalizadas y KB',
+                'title' => 'Cerradas',
+                'subtitle' => 'Análisis Post-Incidente',
                 'color' => '#10b981',
                 'items' => $items->whereIn('estado', ['Cerrada', 'Cancelada'])->values(),
             ];

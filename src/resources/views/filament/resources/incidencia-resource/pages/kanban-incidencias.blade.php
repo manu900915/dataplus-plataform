@@ -372,7 +372,8 @@
                                 $puedeTomar = \App\Support\IncidenciaAccess::canTomar(auth()->user(), $inc);
                                 $slaVencido = $inc->fecha_limite
                                     && $inc->fecha_limite->isPast()
-                                    && !in_array($inc->estado, ['Resuelta', 'Revisada_Supervisor', 'Cerrada', 'Cancelada'], true);
+                                    && !in_array($inc->estado, ['Pendiente', 'Resuelta', 'Revisada_Supervisor', 'Cerrada', 'Cancelada'], true);
+                                $convocadosCount = count($inc->tecnicos_convocados_ids ?? []);
                             @endphp
                             <div
                                 class="dp-ikb-card"
@@ -388,6 +389,14 @@
 
                                 @if($inc->canal_entrada === 'via_directa_dueno')
                                     <span class="dp-ikb-badge dp-ikb-p2" style="width:fit-content;">⚡ Vía Directa</span>
+                                @endif
+
+                                @if($inc->escalada_nivel_3)
+                                    <span class="dp-ikb-badge dp-ikb-p1" style="width:fit-content;">
+                                        Nivel 3: {{ \App\Models\Incidencia::NIVEL_3_LABELS[$inc->nivel_3_departamento] ?? 'Escalada' }}
+                                    </span>
+                                @elseif($inc->requiere_segunda_intervencion)
+                                    <span class="dp-ikb-badge dp-ikb-p2" style="width:fit-content;">2ª Intervención</span>
                                 @endif
 
                                 @if(in_array($inc->estado, ['En_Espera', 'Revisada_Supervisor', 'Cancelada'], true))
@@ -407,6 +416,9 @@
                                     {{ str_replace('_', ' ', (string) $inc->tipo) }}
                                     @if($inc->tecnico?->name)
                                         · {{ $inc->tecnico->name }}
+                                    @endif
+                                    @if($convocadosCount > 0)
+                                        (+{{ $convocadosCount }})
                                     @endif
                                     <br>
                                     {{ $inc->ordenesTrabajo->count() }} OT · {{ $inc->documentos->count() }} doc

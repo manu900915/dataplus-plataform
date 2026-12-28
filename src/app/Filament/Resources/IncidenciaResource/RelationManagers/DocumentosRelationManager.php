@@ -13,7 +13,7 @@ use Filament\Tables\Table;
 class DocumentosRelationManager extends RelationManager
 {
     protected static string $relationship = 'documentos';
-    protected static ?string $title = 'Documentos y Trazabilidad (Tramos 0–6)';
+    protected static ?string $title = 'Documentos y Trazabilidad';
     protected static ?string $modelLabel = 'Documento';
     protected static ?string $pluralModelLabel = 'Documentos';
 
@@ -22,15 +22,15 @@ class DocumentosRelationManager extends RelationManager
         return $form
             ->schema([
                 Forms\Components\Select::make('tramo')
-                    ->label('Tramo del Flujo')
+                    ->label('Etapa del Flujo')
                     ->options([
-                        0 => '0 · Entrada / Vía Directa',
-                        1 => '1 · Registro y Triaje (CG)',
-                        2 => '2 · Distribución (OT)',
-                        3 => '3 · Diagnóstico (Soporte I+D)',
-                        4 => '4 · Intervención en Campo',
-                        5 => '5 · Cierre',
-                        6 => '6 · Análisis Post-Incidente y Mejora',
+                        0 => 'Vía Directa',
+                        1 => 'Entrada',
+                        2 => 'Asignación',
+                        3 => 'Diagnóstico Técnico',
+                        4 => 'Intervención en Campo',
+                        5 => 'Cierre',
+                        6 => 'Análisis Post-Incidente y Base de Conocimiento',
                     ])
                     ->default(1)
                     ->required()
@@ -63,7 +63,7 @@ class DocumentosRelationManager extends RelationManager
                     ->columnSpanFull(),
 
                 Forms\Components\Toggle::make('obligatorio')
-                    ->label('Documento Obligatorio del Tramo')
+                    ->label('Documento Obligatorio de la Etapa')
                     ->default(false),
             ]);
     }
@@ -73,9 +73,18 @@ class DocumentosRelationManager extends RelationManager
         return $table
             ->columns([
                 Tables\Columns\TextColumn::make('tramo')
-                    ->label('Tramo')
+                    ->label('Etapa')
                     ->badge()
-                    ->formatStateUsing(fn ($state) => "Tramo {$state}")
+                    ->formatStateUsing(fn ($state) => match ((int) $state) {
+                        0 => 'Vía Directa',
+                        1 => 'Entrada',
+                        2 => 'Asignación',
+                        3 => 'Diagnóstico Técnico',
+                        4 => 'Intervención en Campo',
+                        5 => 'Cierre',
+                        6 => 'Análisis Post-Incidente',
+                        default => 'General',
+                    })
                     ->color(fn ($state) => match ((int) $state) {
                         0 => 'warning',
                         1, 2 => 'info',

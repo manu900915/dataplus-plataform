@@ -3,10 +3,13 @@
 namespace App\Filament\Resources\IncidenciaResource\Pages;
 
 use App\Filament\Resources\IncidenciaResource;
+use App\Models\Incidencia;
+use App\Models\OrdenTrabajo;
 use App\Models\User;
 use App\Services\IncidenciaNotificationService;
 use App\Support\IncidenciaAccess;
 use Filament\Actions;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
 
 class EditIncidencia extends EditRecord
@@ -14,20 +17,185 @@ class EditIncidencia extends EditRecord
     protected static string $resource = IncidenciaResource::class;
 
     protected ?int $previousTecnicoId = null;
+    protected array $previousConvocados = [];
+    protected bool $previousRequiereCampo = false;
+    protected ?string $previousEstado = null;
+    protected bool $previousAsignacionCompleta = false;
 
     protected function beforeSave(): void
     {
-        $this->previousTecnicoId = $this->record?->tecnico_id ? (int) $this->record->tecnico_id : null;
+        $rec = $this->record;
+        $this->previousTecnicoId = $rec?->tecnico_id ? (int) $rec->tecnico_id : null;
+        $this->previousConvocados = $rec ? $rec->tecnicos_convocados_ids : [];
+        $this->previousRequiereCampo = (bool) ($rec?->requiere_visita_campo ?? false);
+        $this->previousEstado = $rec?->estado;
+        $this->previousAsignacionCompleta = $rec ? $rec->tieneAsignacionCompleta() : false;
+    }
+
+    protected function mutateFormDataBeforeSave(array $data): array
+    {
+        $record = $this->record;
+        $user = auth()->user();
+
+        if ($record && empty(trim((string) ($data['ventana_horaria'] ?? $record->ventana_horaria)))) {
+            $data['ventana_horaria'] = '09:00';
+        }
+
+        // Si se marcó actualización de KB tomando un artículo existente, completar título/procedimiento si vienen vacíos
+        if (!empty($data['actualizo_base_conocimiento']) && !empty($data['kb_origen_incidencia_id'])) {
+            $origen = Incidencia::find($data['kb_origen_incidencia_id']);
+            if ($origen) {
+                if (empty(trim((string) ($data['kb_titulo'] ?? '')))) {
+                    $data['kb_titulo'] = $origen->kb_titulo;
+                }
+                if (empty(trim((string) ($data['kb_procedimiento'] ?? '')))) {
+                    $data['kb_procedimiento'] = $origen->kb_procedimiento;
+                }
+            }
+        }
+
+        // Si el usuario guardó Análisis Post-Incidente con los obligatorios completos, marcar completado
+        if (
+            $record
+            && IncidenciaAccess::canAgregarAnalisisPostIncidente($user, $record)
+            && !empty(trim((string) ($data['leccion_aprendida'] ?? $record->leccion_aprendida)))
+            && !empty(trim((string) ($data['accion_correctiva'] ?? $record->accion_correctiva)))
+        ) {
+            if (!array_key_exists('postmortem_completado', $data) || $data['postmortem_completado'] === true) {
+                $data['postmortem_completado'] = true;
+                $data['postmortem_fecha'] = $record->postmortem_fecha ?: now();
+                $data['postmortem_responsable_id'] = $data['postmortem_responsable_id'] ?? $user?->id;
+            }
+        }
+
+        // Recalcular horas automáticamente antes de guardar
+        if ($record) {
+            $temp = clone $record;
+            $temp->fill($data);
+            $horas = $temp->calcularHorasAutomaticas();
+            $data['horas_centro_gestion'] = $horas['horas_centro_gestion'];
+            $data['horas_soporte_id'] = $horas['horas_soporte_id'];
+            $data['horas_operaciones'] = $horas['horas_operaciones'];
+        }
+
+        return $data;
     }
 
     protected function afterSave(): void
     {
-        $nuevoTecnicoId = $this->record?->tecnico_id ? (int) $this->record->tecnico_id : null;
+        $record = $this->record;
+        if (!$record) {
+            return;
+        }
+        $record->refresh();
+        $user = auth()->user();
+
+        // Notificar cambio de técnico principal
+        $nuevoTecnicoId = $record->tecnico_id ? (int) $record->tecnico_id : null;
         if ($nuevoTecnicoId && $nuevoTecnicoId !== $this->previousTecnicoId) {
             $tecnico = User::find($nuevoTecnicoId);
             if ($tecnico) {
-                IncidenciaNotificationService::notificarIncidenciaAsignada($this->record, $tecnico, auth()->user());
+                IncidenciaNotificationService::notificarIncidenciaAsignada($record, $tecnico, $user);
             }
+        }
+
+        // Notificar nuevos técnicos convocados adicionales
+        $nuevosConvocados = array_diff($record->tecnicos_convocados_ids, $this->previousConvocados);
+        foreach ($nuevosConvocados as $uid) {
+            if ($uid === $nuevoTecnicoId) {
+                continue;
+            }
+            $convocado = User::find($uid);
+            if ($convocado) {
+                IncidenciaNotificationService::notificarIncidenciaAsignada($record, $convocado, $user);
+            }
+        }
+
+        // Activar OT automáticamente al completar Asignación (remota sin checklist/materiales) o al pasar a Campo
+        $asignacionAhoraCompleta = $record->tieneAsignacionCompleta();
+        $pasoACampo = !$this->previousRequiereCampo && (bool) $record->requiere_visita_campo;
+        $asignacionRecienCompletada = !$this->previousAsignacionCompleta && $asignacionAhoraCompleta;
+
+        if ($asignacionRecienCompletada && !$record->requiere_visita_campo) {
+            $tieneOtDiag = $record->ordenesTrabajo()->where('tipo_ot', 'diagnostico')->exists();
+            if (!$tieneOtDiag) {
+                $ot = OrdenTrabajo::create([
+                    'incidencia_id'        => $record->id,
+                    'tipo_ot'              => 'diagnostico',
+                    'departamento_destino' => 'Soporte_ID',
+                    'especialista_id'      => $record->tecnico_id,
+                    'brigada_id'           => $record->brigada_id,
+                    'alcance'              => $record->propuesta_solucion ?: $record->diagnostico,
+                    'sla_objetivo_at'      => $record->fecha_limite,
+                    'ventana_horaria'      => $record->ventana_horaria,
+                    'contacto_sitio'       => $record->contacto_local,
+                    'telefono_sitio'       => $record->telefono_local,
+                    'es_retroactiva'       => (bool) $record->es_retroactiva,
+                ]);
+                $record->registrarDocumento(
+                    2,
+                    'ot',
+                    "Orden de Trabajo {$ot->numero_ot} (Diagnóstico remoto)",
+                    'Activada automáticamente al completar Asignación. Sin checklist ni materiales.',
+                    null,
+                    true
+                );
+                IncidenciaNotificationService::notificarOtEmitida($ot, $user);
+                Notification::make()
+                    ->title("OT {$ot->numero_ot} activada")
+                    ->body('Se generó la OT de diagnóstico remoto (sin checklist ni materiales) y la incidencia pasó a Diagnóstico Técnico.')
+                    ->info()
+                    ->send();
+            }
+        } elseif (($pasoACampo || ($asignacionRecienCompletada && $record->requiere_visita_campo)) && !in_array($record->estado, ['Cerrada', 'Cancelada'], true)) {
+            $tieneOtCampo = $record->ordenesTrabajo()->where('tipo_ot', 'campo')->exists();
+            if (!$tieneOtCampo) {
+                $ot = OrdenTrabajo::create([
+                    'incidencia_id'        => $record->id,
+                    'tipo_ot'              => 'campo',
+                    'departamento_destino' => 'Operacion_Instalaciones',
+                    'especialista_id'      => $record->tecnico_id,
+                    'brigada_id'           => $record->brigada_id,
+                    'alcance'              => $record->propuesta_solucion ?: ($record->diagnostico ?: $record->descripcion),
+                    'sla_objetivo_at'      => $record->fecha_limite,
+                    'ventana_horaria'      => $record->ventana_horaria,
+                    'contacto_sitio'       => $record->contacto_local,
+                    'telefono_sitio'       => $record->telefono_local,
+                    'es_retroactiva'       => (bool) $record->es_retroactiva,
+                ]);
+                $record->registrarDocumento(
+                    4,
+                    'ot',
+                    "Orden de Trabajo {$ot->numero_ot} (Intervención en Campo)",
+                    'Activada con Checklist de Intervención y Registro de Materiales.',
+                    null,
+                    true
+                );
+                IncidenciaNotificationService::notificarOtEmitida($ot, $user);
+                Notification::make()
+                    ->title("OT de campo {$ot->numero_ot} activada")
+                    ->body('La incidencia pasó a Intervención en Campo con checklist y materiales habilitados.')
+                    ->info()
+                    ->send();
+            }
+        }
+
+        // Si hubo cambio de estado automático, avisar al usuario
+        if ($this->previousEstado && $record->estado !== $this->previousEstado) {
+            $etiquetaNueva = Incidencia::ESTADO_LABELS[$record->estado] ?? $record->estado;
+            $record->registrarDocumento(
+                $record->tramo_actual,
+                'ticket',
+                'Avance automático del flujo',
+                (Incidencia::ESTADO_LABELS[$this->previousEstado] ?? $this->previousEstado)
+                    . ' → ' . $etiquetaNueva . ' · Por: ' . ($user?->name ?? 'Sistema'),
+                null,
+                false
+            );
+            Notification::make()
+                ->title("Estado actualizado: {$etiquetaNueva}")
+                ->success()
+                ->send();
         }
     }
 
