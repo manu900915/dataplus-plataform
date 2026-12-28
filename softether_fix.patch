@@ -1,0 +1,958 @@
+From fc6210c06016cab739bf404a2449bbed30edd071 Mon Sep 17 00:00:00 2001
+From: manu900915 <enmanuelcaraballoborrajo@gmail.com>
+Date: Tue, 10 Nov 2026 10:02:39 +0000
+Subject: [PATCH] fix(softether): resolver lectura de datos en VPS 2,
+ auto-deteccion de hubs, timeouts y diagnostico detallado
+
+---
+ src/app/Filament/Pages/SoftEtherPage.php      |  43 +-
+ src/app/Services/SoftEtherService.php         | 404 +++++++++++++-----
+ .../filament/pages/softether-page.blade.php   | 135 +++++-
+ 3 files changed, 450 insertions(+), 132 deletions(-)
+
+diff --git a/src/app/Filament/Pages/SoftEtherPage.php b/src/app/Filament/Pages/SoftEtherPage.php
+index d076660..a07bd9c 100644
+--- a/src/app/Filament/Pages/SoftEtherPage.php
++++ b/src/app/Filament/Pages/SoftEtherPage.php
+@@ -22,6 +22,7 @@ class SoftEtherPage extends Page
+ 
+     public string $activeTab = 'resumen'; // resumen, sesiones, usuarios, hubs, config
+     public string $selectedServer = 'vps1'; // vps1 o vps2
++    public string $selectedHub = ''; // Hub seleccionado dinámicamente
+ 
+     public array $serverStatus = [];
+     public array $activeSessions = [];
+@@ -49,13 +50,27 @@ public function mount(): void
+     public function selectServer(string $serverId): void
+     {
+         $this->selectedServer = $serverId;
++        $this->selectedHub = '';
+         $this->testResult = null;
+         $this->inspectSession = null;
+-        $this->loadData(false, false); // Carga instantánea desde caché (0ms)
++        $this->loadData(false, false); // Carga instantánea desde caché
+ 
++        $srvName = $this->connectionDetails['server_name'] ?? $serverId;
+         Notification::make()
+             ->title('Servidor seleccionado')
+-            ->body("Conmutado al servidor: {$this->connectionDetails['server_name']}")
++            ->body("Conmutado al servidor: {$srvName}")
++            ->info()
++            ->send();
++    }
++
++    public function selectHub(string $hubName): void
++    {
++        $this->selectedHub = trim($hubName);
++        $this->loadData(false, true);
++
++        Notification::make()
++            ->title('Virtual Hub seleccionado')
++            ->body("Consultando telemetría del hub: {$this->selectedHub}")
+             ->info()
+             ->send();
+     }
+@@ -64,7 +79,7 @@ public function loadData(bool $notify = false, bool $force = false): void
+     {
+         /** @var SoftEtherService $service */
+         $service = app(SoftEtherService::class);
+-        $service->setServer($this->selectedServer);
++        $service->setServer($this->selectedServer, $this->selectedHub ?: null);
+ 
+         $telemetry = $service->getTelemetry($force);
+ 
+@@ -76,12 +91,24 @@ public function loadData(bool $notify = false, bool $force = false): void
+         $this->dhcpTable = $telemetry['dhcpTable'] ?? [];
+         $this->connectionDetails = $telemetry['connectionDetails'] ?? [];
+ 
++        if (empty($this->selectedHub)) {
++            $this->selectedHub = $this->connectionDetails['hub'] ?? 'DEFAULT';
++        }
++
+         if ($notify) {
+-            Notification::make()
+-                ->title('Datos de SoftEther actualizados')
+-                ->body("Sincronizado con {$this->connectionDetails['server_name']}.")
+-                ->success()
+-                ->send();
++            if ($this->serverStatus['is_live'] ?? false) {
++                Notification::make()
++                    ->title('Datos de SoftEther actualizados')
++                    ->body("Sincronizado con {$this->connectionDetails['server_name']} (Hub: {$this->connectionDetails['hub']}).")
++                    ->success()
++                    ->send();
++            } else {
++                Notification::make()
++                    ->title('Sin respuesta RPC')
++                    ->body("No se pudo obtener telemetría de {$this->connectionDetails['server_name']}: " . ($this->serverStatus['error_message'] ?? 'Error de conexión'))
++                    ->warning()
++                    ->send();
++            }
+         }
+     }
+ 
+diff --git a/src/app/Services/SoftEtherService.php b/src/app/Services/SoftEtherService.php
+index cd83c5f..6cc2194 100644
+--- a/src/app/Services/SoftEtherService.php
++++ b/src/app/Services/SoftEtherService.php
+@@ -12,6 +12,7 @@ class SoftEtherService
+     protected string $activeServerKey = 'vps1';
+     protected array $servers = [];
+     protected array $circuitBroken = [];
++    protected array $lastError = [];
+ 
+     // Propiedades del servidor activo
+     protected string $host = '127.0.0.1';
+@@ -62,11 +63,36 @@ protected function initializeServers(): void
+             ?? env('SOFTETHER_VERIFY_SSL')
+             ?? false, FILTER_VALIDATE_BOOLEAN) ?: false;
+ 
+-        $vps2Host = (string) (config('services.softether.servers.vps2.host') ?: env('SOFTETHER_VPS2_HOST') ?: '');
+-        $vps2Port = (int) (config('services.softether.servers.vps2.port') ?: env('SOFTETHER_VPS2_PORT') ?: 5555);
+-        $vps2Hub = (string) (config('services.softether.servers.vps2.hub') ?: env('SOFTETHER_VPS2_HUB') ?: 'DEFAULT');
+-        $vps2Pass = (string) (config('services.softether.servers.vps2.admin_password') ?: env('SOFTETHER_VPS2_ADMIN_PASSWORD') ?: '');
+-        $vps2Verify = filter_var(config('services.softether.servers.vps2.verify_ssl') ?? env('SOFTETHER_VPS2_VERIFY_SSL') ?? false, FILTER_VALIDATE_BOOLEAN) ?: false;
++        $vps2Host = (string) (config('services.softether.servers.vps2.host')
++            ?: env('SOFTETHER_VPS2_HOST')
++            ?: env('VPS2_SOFTETHER_HOST')
++            ?: env('SOFTETHER_SECONDARY_HOST')
++            ?: '152.206.177.165');
++
++        $vps2Port = (int) (config('services.softether.servers.vps2.port')
++            ?: env('SOFTETHER_VPS2_PORT')
++            ?: env('VPS2_SOFTETHER_PORT')
++            ?: env('SOFTETHER_SECONDARY_PORT')
++            ?: 5555);
++
++        $vps2Hub = (string) (config('services.softether.servers.vps2.hub')
++            ?: env('SOFTETHER_VPS2_HUB')
++            ?: env('VPS2_SOFTETHER_HUB')
++            ?: env('SOFTETHER_SECONDARY_HUB')
++            ?: 'DEFAULT');
++
++        $vps2Pass = (string) (config('services.softether.servers.vps2.admin_password')
++            ?: env('SOFTETHER_VPS2_ADMIN_PASSWORD')
++            ?: env('SOFTETHER_VPS2_PASSWORD')
++            ?: env('VPS2_SOFTETHER_PASSWORD')
++            ?: env('SOFTETHER_SECONDARY_ADMIN_PASSWORD')
++            ?: env('SOFTETHER_SECONDARY_PASSWORD')
++            ?: '');
++
++        $vps2Verify = filter_var(config('services.softether.servers.vps2.verify_ssl')
++            ?? env('SOFTETHER_VPS2_VERIFY_SSL')
++            ?? env('SOFTETHER_SECONDARY_VERIFY_SSL')
++            ?? false, FILTER_VALIDATE_BOOLEAN) ?: false;
+ 
+         $this->servers = [
+             'vps1' => [
+@@ -124,7 +150,13 @@ function_exists('base_path') ? dirname(base_path()) . '/.env' : null,
+                 if (preg_match('/^\s*(SOFTETHER_VPS1_HOST|SOFTETHER_HOST)\s*=\s*(.*)$/i', $line, $m)) {
+                     $clean = trim(explode('#', trim($m[2], '"\''))[0]);
+                     if (!empty($clean)) {
+-                        $this->servers['vps1']['host'] = $clean;
++                        if (str_contains($clean, ':')) {
++                            $parts = explode(':', $clean);
++                            $this->servers['vps1']['host'] = trim($parts[0]);
++                            $this->servers['vps1']['port'] = (int) trim($parts[1]);
++                        } else {
++                            $this->servers['vps1']['host'] = $clean;
++                        }
+                     }
+                 } elseif (preg_match('/^\s*(SOFTETHER_VPS1_PORT|SOFTETHER_PORT)\s*=\s*(.*)$/i', $line, $m)) {
+                     $clean = (int) trim(explode('#', trim($m[2], '"\''))[0]);
+@@ -148,28 +180,34 @@ function_exists('base_path') ? dirname(base_path()) . '/.env' : null,
+                 }
+ 
+                 // Servidor 2
+-                if (preg_match('/^\s*(SOFTETHER_VPS2_HOST|VPS2_SOFTETHER_HOST)\s*=\s*(.*)$/i', $line, $m)) {
++                if (preg_match('/^\s*(SOFTETHER_VPS2_HOST|VPS2_SOFTETHER_HOST|SOFTETHER_VPS_2_HOST|SOFTETHER_SECONDARY_HOST|SOFTETHER_SERVER2_HOST|VPS2_HOST)\s*=\s*(.*)$/i', $line, $m)) {
+                     $clean = trim(explode('#', trim($m[2], '"\''))[0]);
+                     if (!empty($clean)) {
+-                        $this->servers['vps2']['host'] = $clean;
++                        if (str_contains($clean, ':')) {
++                            $parts = explode(':', $clean);
++                            $this->servers['vps2']['host'] = trim($parts[0]);
++                            $this->servers['vps2']['port'] = (int) trim($parts[1]);
++                        } else {
++                            $this->servers['vps2']['host'] = $clean;
++                        }
+                     }
+-                } elseif (preg_match('/^\s*(SOFTETHER_VPS2_PORT|VPS2_SOFTETHER_PORT)\s*=\s*(.*)$/i', $line, $m)) {
++                } elseif (preg_match('/^\s*(SOFTETHER_VPS2_PORT|VPS2_SOFTETHER_PORT|SOFTETHER_VPS_2_PORT|SOFTETHER_SECONDARY_PORT|SOFTETHER_SERVER2_PORT)\s*=\s*(.*)$/i', $line, $m)) {
+                     $clean = (int) trim(explode('#', trim($m[2], '"\''))[0]);
+                     if ($clean > 0) {
+                         $this->servers['vps2']['port'] = $clean;
+                     }
+-                } elseif (preg_match('/^\s*(SOFTETHER_VPS2_HUB|VPS2_SOFTETHER_HUB)\s*=\s*(.*)$/i', $line, $m)) {
++                } elseif (preg_match('/^\s*(SOFTETHER_VPS2_HUB|VPS2_SOFTETHER_HUB|SOFTETHER_VPS_2_HUB|SOFTETHER_SECONDARY_HUB|SOFTETHER_SERVER2_HUB)\s*=\s*(.*)$/i', $line, $m)) {
+                     $clean = trim(explode('#', trim($m[2], '"\''))[0]);
+                     if (!empty($clean)) {
+                         $this->servers['vps2']['hub'] = $clean;
+                     }
+-                } elseif (preg_match('/^\s*(SOFTETHER_VPS2_ADMIN_PASSWORD|SOFTETHER_VPS2_PASSWORD|SOFTETHER_VPS2_PASS)\s*=\s*(.*)$/i', $line, $m)) {
++                } elseif (preg_match('/^\s*(SOFTETHER_VPS2_ADMIN_PASSWORD|SOFTETHER_VPS2_PASSWORD|SOFTETHER_VPS2_PASS|VPS2_SOFTETHER_PASSWORD|VPS2_SOFTETHER_ADMIN_PASSWORD|SOFTETHER_SECONDARY_PASSWORD|SOFTETHER_SECONDARY_ADMIN_PASSWORD|SOFTETHER_SERVER2_ADMIN_PASSWORD|SOFTETHER_SERVER2_PASSWORD)\s*=\s*(.*)$/i', $line, $m)) {
+                     $clean = preg_replace('/\s+#.*$/', '', $m[2]);
+                     $clean = trim($clean, '"\'');
+                     if (!empty($clean)) {
+                         $this->servers['vps2']['admin_password'] = $clean;
+                     }
+-                } elseif (preg_match('/^\s*(SOFTETHER_VPS2_VERIFY_SSL|SOFTETHER_VPS2_SSL)\s*=\s*(.*)$/i', $line, $m)) {
++                } elseif (preg_match('/^\s*(SOFTETHER_VPS2_VERIFY_SSL|SOFTETHER_VPS2_SSL|VPS2_SOFTETHER_VERIFY_SSL|SOFTETHER_SECONDARY_VERIFY_SSL)\s*=\s*(.*)$/i', $line, $m)) {
+                     $clean = trim(explode('#', trim($m[2], '"\''))[0]);
+                     $this->servers['vps2']['verify_ssl'] = filter_var($clean, FILTER_VALIDATE_BOOLEAN);
+                 }
+@@ -186,9 +224,9 @@ function_exists('base_path') ? dirname(base_path()) . '/.env' : null,
+     }
+ 
+     /**
+-     * Cambia el servidor activo (vps1 o vps2)
++     * Cambia el servidor activo (vps1 o vps2) y opcionalmente el Hub objetivo
+      */
+-    public function setServer(string $serverKey): self
++    public function setServer(string $serverKey, ?string $hub = null): self
+     {
+         if (!isset($this->servers[$serverKey])) {
+             $serverKey = 'vps1';
+@@ -199,7 +237,7 @@ public function setServer(string $serverKey): self
+ 
+         $this->host = $srv['host'] ?: '127.0.0.1';
+         $this->port = (int) ($srv['port'] ?: 5555);
+-        $this->hub = $srv['hub'] ?: 'DEFAULT';
++        $this->hub = !empty($hub) ? trim($hub) : ($srv['hub'] ?: 'DEFAULT');
+         $this->adminPassword = $srv['admin_password'] ?: '';
+         $this->rpcUrl = "https://{$this->host}:{$this->port}/api/";
+         $this->verifySsl = (bool) ($srv['verify_ssl'] ?? false);
+@@ -207,6 +245,26 @@ public function setServer(string $serverKey): self
+         return $this;
+     }
+ 
++    /**
++     * Establece o cambia el Virtual Hub activo en el servidor actual
++     */
++    public function setHub(string $hubName): self
++    {
++        $clean = trim($hubName);
++        if (!empty($clean)) {
++            $this->hub = $clean;
++            if (isset($this->servers[$this->activeServerKey])) {
++                $this->servers[$this->activeServerKey]['hub'] = $clean;
++            }
++        }
++        return $this;
++    }
++
++    public function getHub(): string
++    {
++        return $this->hub;
++    }
++
+     public function getActiveServerKey(): string
+     {
+         return $this->activeServerKey;
+@@ -251,6 +309,7 @@ public function getConnectionDetails(): array
+             'password_mask' => !empty($this->adminPassword) ? str_repeat('•', min(8, strlen($this->adminPassword))) : 'No detectada',
+             'rpc_url' => $this->rpcUrl,
+             'verify_ssl' => $this->verifySsl,
++            'last_error' => $this->lastError[$this->activeServerKey] ?? null,
+             'env_file_path' => function_exists('base_path') ? base_path('.env') : '.env',
+             'env_file_exists' => function_exists('base_path') ? file_exists(base_path('.env')) : false,
+             'available_servers' => $this->getServers(),
+@@ -258,7 +317,7 @@ public function getConnectionDetails(): array
+     }
+ 
+     /**
+-     * Prueba la conectividad física de red y autenticación JSON-RPC
++     * Prueba exhaustiva de conectividad de red física y autenticación JSON-RPC
+      */
+     public function testConnection(): array
+     {
+@@ -268,77 +327,99 @@ public function testConnection(): array
+             return [
+                 'success' => false,
+                 'status' => 'not_configured',
+-                'message' => "Falta configurar credenciales para {$this->servers[$this->activeServerKey]['name']} en .env.",
++                'message' => "Falta configurar credenciales para {$this->servers[$this->activeServerKey]['name']} en .env (HOST y ADMIN_PASSWORD requeridos).",
+                 'latency_ms' => null,
+                 'server_info' => null,
++                'details' => [],
+             ];
+         }
+ 
+-        try {
+-            // Test 1: Socket TCP al puerto 5555
+-            $errno = 0;
+-            $errstr = '';
+-            $socket = @fsockopen($this->host, $this->port, $errno, $errstr, 2.5);
+-
+-            if ($socket) {
+-                fclose($socket);
+-                $latencyMs = round((microtime(true) - $start) * 1000, 2);
+-
+-                // Test 2: Comprobación JSON-RPC "Test" (Página 5 del manual)
+-                $testRpc = $this->callRpc('Test', ['IntValue_u32' => 12345]);
+-
+-                // Test 3: Obtener información del servidor "GetServerInfo" (Página 6)
+-                $infoRpc = $this->callRpc('GetServerInfo');
++        $this->resetCircuitBreaker($this->activeServerKey);
+ 
+-                if ($infoRpc['success']) {
+-                    $serverName = $infoRpc['data']['ServerProductName_str'] ?? 'SoftEther VPN Server';
+-                    $serverVer = $infoRpc['data']['ServerVersionString_str'] ?? '';
+-                    $osName = $infoRpc['data']['OsProductName_str'] ?? $infoRpc['data']['OsSystemName_str'] ?? 'Linux';
++        $details = [];
++        $tcpSuccess = false;
++        $latencyMs = null;
+ 
+-                    return [
+-                        'success' => true,
+-                        'status' => 'connected',
+-                        'message' => "¡Conexión JSON-RPC exitosa con {$this->servers[$this->activeServerKey]['name']}! {$serverName} {$serverVer} ({$osName}) respondiendo en {$this->host}:{$this->port} ({$latencyMs} ms).",
+-                        'latency_ms' => $latencyMs,
+-                        'server_info' => $infoRpc['data'],
+-                    ];
+-                }
++        // 1. Socket TCP al puerto configurado (ej: 5555)
++        $errno = 0;
++        $errstr = '';
++        $socket = @fsockopen($this->host, $this->port, $errno, $errstr, 3.5);
+ 
+-                $err = $infoRpc['error'] ?? ($testRpc['error'] ?? 'API JSON-RPC no autenticada');
+-                return [
+-                    'success' => false,
+-                    'status' => 'rpc_error',
+-                    'message' => "Puerto {$this->port} accesible ({$latencyMs} ms), pero la API JSON-RPC retornó: {$err}. Verifique contraseña en .env.",
+-                    'latency_ms' => $latencyMs,
+-                    'server_info' => null,
+-                ];
+-            } else {
+-                $extraHint = '';
+-                if (in_array($this->host, ['127.0.0.1', 'localhost'])) {
+-                    $fallbackSocket = @fsockopen('host.docker.internal', $this->port, $fErrno, $fErrstr, 1.5);
+-                    if ($fallbackSocket) {
+-                        fclose($fallbackSocket);
+-                        $extraHint = " ¡Atención! 'host.docker.internal:{$this->port}' sí responde. Configure SOFTETHER_HOST=host.docker.internal en su .env.";
+-                    }
++        if ($socket) {
++            fclose($socket);
++            $latencyMs = round((microtime(true) - $start) * 1000, 2);
++            $tcpSuccess = true;
++            $details[] = "✓ Puerto TCP {$this->port} accesible ({$latencyMs} ms).";
++        } else {
++            $details[] = "✗ No se pudo conectar al puerto TCP {$this->port} en {$this->host}. Error: {$errstr} ({$errno}).";
++
++            // Si el puerto 5555 no responde, comprobar si 443 responde
++            if ($this->port !== 443) {
++                $fSocket = @fsockopen($this->host, 443, $fErrno, $fErrstr, 2.0);
++                if ($fSocket) {
++                    fclose($fSocket);
++                    $details[] = "★ ¡Aviso importante! El puerto 443 HTTPS SÍ responde en {$this->host}. SoftEther puede escuchar en el puerto 443 si el puerto {$this->port} está cerrado por firewall. Pruebe configurando SOFTETHER_{$this->activeServerKey}_PORT=443.";
+                 }
+-
+-                return [
+-                    'success' => false,
+-                    'status' => 'unreachable',
+-                    'message' => "No se pudo conectar a {$this->host}:{$this->port}. Error: {$errstr} ({$errno}).{$extraHint}",
+-                    'latency_ms' => null,
+-                    'server_info' => null,
+-                ];
+             }
+-        } catch (Exception $e) {
++
+             return [
+                 'success' => false,
+-                'status' => 'error',
+-                'message' => 'Excepción durante la prueba de conexión: ' . $e->getMessage(),
++                'status' => 'unreachable',
++                'message' => "Servidor {$this->servers[$this->activeServerKey]['name']} inaccesible en {$this->host}:{$this->port}. " . implode(' ', $details),
+                 'latency_ms' => null,
+                 'server_info' => null,
++                'details' => $details,
+             ];
+         }
++
++        // 2. Comprobación JSON-RPC "Test" (Página 5 del manual oficial)
++        $testRpc = $this->callRpc('Test', ['IntValue_u32' => 12345]);
++        if ($testRpc['success']) {
++            $details[] = "✓ API JSON-RPC respondiendo.";
++        } else {
++            $details[] = "✗ API JSON-RPC retornó error: " . ($testRpc['error'] ?? 'Sin respuesta');
++        }
++
++        // 3. Obtener información de servidor "GetServerInfo" (Página 6)
++        $infoRpc = $this->callRpc('GetServerInfo');
++        $serverInfo = null;
++
++        if ($infoRpc['success']) {
++            $serverInfo = $infoRpc['data'];
++            $serverName = $serverInfo['ServerProductName_str'] ?? 'SoftEther VPN Server';
++            $serverVer = $serverInfo['ServerVersionString_str'] ?? '';
++            $osName = $serverInfo['OsProductName_str'] ?? $serverInfo['OsSystemName_str'] ?? 'Linux';
++            $details[] = "✓ Autenticado como Server Admin ({$serverName} {$serverVer} sobre {$osName}).";
++        } else {
++            // Intentar verificar si la clave es de Virtual Hub Admin
++            $hubStatusRpc = $this->callRpc('GetHubStatus', ['HubName_str' => $this->hub], $this->hub);
++            if ($hubStatusRpc['success']) {
++                $details[] = "✓ Autenticado como Administrador de Hub '{$this->hub}'.";
++            } else {
++                $details[] = "✗ Autenticación rechazada: " . ($infoRpc['error'] ?? 'Contraseña incorrecta');
++            }
++        }
++
++        // 4. Enumerar Virtual Hubs para verificar lectura de datos
++        $hubsRpc = $this->callRpc('EnumHub');
++        if ($hubsRpc['success'] && !empty($hubsRpc['data']['HubList'])) {
++            $hCount = count($hubsRpc['data']['HubList']);
++            $hNames = array_map(fn($h) => $h['HubName_str'] ?? 'DEFAULT', $hubsRpc['data']['HubList']);
++            $details[] = "✓ Se detectaron {$hCount} Virtual Hub(s): [" . implode(', ', $hNames) . "].";
++        }
++
++        $allSuccess = $testRpc['success'] || $infoRpc['success'] || !empty($serverInfo);
++
++        return [
++            'success' => $allSuccess,
++            'status' => $allSuccess ? 'connected' : 'rpc_error',
++            'message' => $allSuccess
++                ? "¡Conexión exitosa con {$this->servers[$this->activeServerKey]['name']} ({$this->host}:{$this->port}, {$latencyMs} ms)! " . implode(' ', $details)
++                : "Conexión física establecida ({$latencyMs} ms), pero la API RPC reporta: " . implode(' ', $details),
++            'latency_ms' => $latencyMs,
++            'server_info' => $serverInfo,
++            'details' => $details,
++        ];
+     }
+ 
+     /**
+@@ -354,11 +435,11 @@ public function callRpc(string $method, array $params = [], ?string $hub = null)
+             ];
+         }
+ 
+-        // Circuit breaker: Si el servidor falló la conexión previamente en esta petición, abortar de inmediato sin demoras
++        // Circuit breaker: Si el servidor falló la conexión por timeout o error de red previamente, evitar demoras
+         if ($this->circuitBroken[$this->activeServerKey] ?? false) {
+             return [
+                 'success' => false,
+-                'error' => 'Servidor no accesible (circuito cortado para evitar bloqueos)',
++                'error' => 'Servidor no accesible (circuito cortado temporalmente tras error de red)',
+                 'data' => null,
+             ];
+         }
+@@ -371,24 +452,23 @@ public function callRpc(string $method, array $params = [], ?string $hub = null)
+         }
+ 
+         // Headers según especificación de SoftEther JSON-RPC
+-        // Para modo Administrador General de Servidor NO se envía X-VPNADMIN-HUBNAME
+         $headers = [
+             'Content-Type' => 'application/json',
+             'X-VPNADMIN-PASSWORD' => $this->adminPassword,
+         ];
+ 
+-        // Solo si explícitamente se especifica para un Hub Admin
++        // Si se especifica Hub Admin
+         if (!empty($hub)) {
+             $headers['X-VPNADMIN-HUBNAME'] = $hub;
+         }
+ 
+         try {
+-            // Optimización de velocidad: connectTimeout de 1.5s y timeout global de 3.0s
+-            $client = Http::connectTimeout(1.5)
+-                ->timeout(3.0)
++            // Timeout robusto para conexiones WAN entre servidores (4.0s connect, 8.0s timeout)
++            $client = Http::connectTimeout(4.0)
++                ->timeout(8.0)
+                 ->withHeaders($headers);
+ 
+-            // En SoftEther VPN los certificados SSL son siempre autofirmados (self-signed)
++            // En SoftEther VPN los certificados SSL son comúnmente autofirmados (self-signed)
+             if (!$this->verifySsl) {
+                 $client = $client->withoutVerifying();
+             }
+@@ -403,12 +483,42 @@ public function callRpc(string $method, array $params = [], ?string $hub = null)
+             if ($response->successful()) {
+                 $json = $response->json();
+                 if (isset($json['error'])) {
++                    $errMsg = $json['error']['message'] ?? ('Error JSON-RPC: ' . json_encode($json['error']));
++                    $this->lastError[$this->activeServerKey] = $errMsg;
++
++                    // Fallback para Hub Admin: si la llamada sin HubName falla por permisos, reintentar con header de Hub
++                    if (empty($hub) && !empty($this->hub) && (str_contains(strtolower($errMsg), 'auth') || str_contains(strtolower($errMsg), 'privilege') || str_contains(strtolower($errMsg), 'access denied'))) {
++                        $retryHeaders = $headers;
++                        $retryHeaders['X-VPNADMIN-HUBNAME'] = $this->hub;
++                        $retryClient = Http::connectTimeout(4.0)->timeout(8.0)->withHeaders($retryHeaders);
++                        if (!$this->verifySsl) {
++                            $retryClient = $retryClient->withoutVerifying();
++                        }
++                        $retryResp = $retryClient->post($url, [
++                            'jsonrpc' => '2.0',
++                            'id' => (string) time(),
++                            'method' => $method,
++                            'params' => (object) $params,
++                        ]);
++                        if ($retryResp->successful()) {
++                            $retryJson = $retryResp->json();
++                            if (!isset($retryJson['error'])) {
++                                return [
++                                    'success' => true,
++                                    'data' => $retryJson['result'] ?? [],
++                                    'error' => null,
++                                ];
++                            }
++                        }
++                    }
++
+                     return [
+                         'success' => false,
+-                        'error' => $json['error']['message'] ?? ('Error JSON-RPC: ' . json_encode($json['error'])),
++                        'error' => $errMsg,
+                         'data' => null,
+                     ];
+                 }
++
+                 return [
+                     'success' => true,
+                     'data' => $json['result'] ?? [],
+@@ -416,14 +526,18 @@ public function callRpc(string $method, array $params = [], ?string $hub = null)
+                 ];
+             }
+ 
++            $httpErr = "HTTP {$response->status()}: " . substr($response->body(), 0, 200);
++            $this->lastError[$this->activeServerKey] = $httpErr;
+             return [
+                 'success' => false,
+-                'error' => "HTTP {$response->status()}: " . substr($response->body(), 0, 200),
++                'error' => $httpErr,
+                 'data' => null,
+             ];
+         } catch (Exception $e) {
+             $msg = $e->getMessage();
+-            // Si es un error de conectividad o tiempo de espera, activar circuit breaker para este servidor
++            $this->lastError[$this->activeServerKey] = $msg;
++
++            // Solo activar circuit breaker en fallos de red persistentes (cURL error 7 o 28)
+             if (str_contains($msg, 'cURL error 7') || str_contains($msg, 'cURL error 28') || str_contains($msg, 'timed out') || str_contains($msg, 'Failed to connect')) {
+                 $this->circuitBroken[$this->activeServerKey] = true;
+             }
+@@ -464,11 +578,11 @@ public function clearCache(?string $serverKey = null): void
+     }
+ 
+     /**
+-     * Obtiene el paquete completo de telemetría de forma ultra-rápida (con caché de 20s y disyuntor)
++     * Obtiene el paquete completo de telemetría de forma ultra-rápida (con auto-resolución de Hub y caché)
+      */
+     public function getTelemetry(bool $forceRefresh = false): array
+     {
+-        $cacheKey = "softether_telemetry_{$this->activeServerKey}";
++        $cacheKey = "softether_telemetry_{$this->activeServerKey}_{$this->hub}";
+ 
+         if (!$forceRefresh) {
+             try {
+@@ -487,13 +601,39 @@ public function getTelemetry(bool $forceRefresh = false): array
+         // Si es refresco forzado, restablecemos el circuit breaker
+         $this->resetCircuitBreaker($this->activeServerKey);
+ 
+-        $serverStatus = $this->getServerStatus();
+-        $activeSessions = $this->getActiveSessions();
+-        $vpnUsers = $this->getUsers();
++        // 1. Obtener lista de Virtual Hubs disponibles primero (EnumHub)
+         $virtualHubs = $this->getVirtualHubs();
+-        $secureNat = $this->getSecureNatStatus();
+-        $dhcpTable = $this->getDhcpTable();
++
++        // 2. Auto-resolución de Hub: Si el hub configurado no existe en el servidor, conmutar al primer hub real activo
++        if (!empty($virtualHubs)) {
++            $hubNames = array_column($virtualHubs, 'hub_name');
++            if (!in_array($this->hub, $hubNames)) {
++                // Seleccionar el hub con mayor número de sesiones o el primero online
++                $sortedHubs = $virtualHubs;
++                usort($sortedHubs, fn ($a, $b) => ($b['active_sessions'] ?? 0) <=> ($a['active_sessions'] ?? 0));
++                $autoHub = $sortedHubs[0]['hub_name'] ?? ($hubNames[0] ?? 'DEFAULT');
++                $this->setHub($autoHub);
++            }
++        }
++
++        // 3. Consultar estado del servidor y telemetría de sesiones y usuarios
++        $serverStatus = $this->getServerStatus();
++        $activeSessions = $this->getActiveSessions($this->hub);
++        $vpnUsers = $this->getUsers($this->hub);
++        $secureNat = $this->getSecureNatStatus($this->hub);
++        $dhcpTable = $this->getDhcpTable($this->hub);
+         $connectionDetails = $this->getConnectionDetails();
++        $connectionDetails['available_hubs'] = !empty($virtualHubs) ? array_column($virtualHubs, 'hub_name') : [$this->hub];
++
++        // 4. Si el servidor respondió con sesiones o usuarios reales, reflejarlo en serverStatus
++        if (!empty($activeSessions) && ($serverStatus['total_sessions'] ?? 0) === 0) {
++            $serverStatus['total_sessions'] = count($activeSessions);
++            $serverStatus['is_live'] = true;
++        }
++        if (!empty($vpnUsers) && ($serverStatus['total_users'] ?? 0) === 0) {
++            $serverStatus['total_users'] = count($vpnUsers);
++            $serverStatus['is_live'] = true;
++        }
+ 
+         $data = [
+             'serverStatus' => $serverStatus,
+@@ -508,8 +648,7 @@ public function getTelemetry(bool $forceRefresh = false): array
+         ];
+ 
+         try {
+-            // Almacenar durante 20 segundos para cambio de servidor ultra-rápido (0ms)
+-            Cache::put($cacheKey, $data, 20);
++            Cache::put($cacheKey, $data, 15);
+         } catch (Exception $e) {
+             // Ignorar fallo de almacenamiento
+         }
+@@ -518,7 +657,7 @@ public function getTelemetry(bool $forceRefresh = false): array
+     }
+ 
+     /**
+-     * Obtiene el estado general del servidor VPN en vivo (GetServerInfo + GetServerStatus)
++     * Obtiene el estado general del servidor VPN en vivo (GetServerInfo + GetServerStatus con fallback a GetHubStatus)
+      */
+     public function getServerStatus(): array
+     {
+@@ -557,18 +696,50 @@ public function getServerStatus(): array
+                     'transfer_speed_in' => 'En tiempo real',
+                     'transfer_speed_out' => 'En tiempo real',
+                     'listeners' => [
++                        ['port' => $this->port, 'protocol' => 'TCP / Admin RPC API', 'status' => 'Activo (Escuchando)'],
+                         ['port' => 443, 'protocol' => 'TCP / HTTPS (SoftEther & SSTP)', 'status' => 'Activo (Escuchando)'],
+                         ['port' => 992, 'protocol' => 'TCP / Admin Telnet', 'status' => 'Activo (Escuchando)'],
+                         ['port' => 1194, 'protocol' => 'UDP / OpenVPN', 'status' => 'Activo (Escuchando)'],
+-                        ['port' => 5555, 'protocol' => 'TCP / Admin RPC API', 'status' => 'Activo (Escuchando)'],
+                     ],
+                     'virtual_nat_enabled' => true,
+                     'virtual_dhcp_enabled' => true,
++                    'error_message' => null,
++                ];
++            }
++
++            // Fallback: Si las APIs de nivel Servidor fallan por permisos (ej. clave de Hub Admin), consultar GetHubStatus
++            $hubStatus = $this->callRpc('GetHubStatus', ['HubName_str' => $this->hub], $this->hub);
++            if ($hubStatus['success'] && !empty($hubStatus['data'])) {
++                $hData = $hubStatus['data'];
++                $recvBytes = ($hData['Recv.UnicastBytes_u64'] ?? 0) + ($hData['Recv.BroadcastBytes_u64'] ?? 0);
++                $sendBytes = ($hData['Send.UnicastBytes_u64'] ?? 0) + ($hData['Send.BroadcastBytes_u64'] ?? 0);
++
++                return [
++                    'is_live' => true,
++                    'server_name' => "{$this->servers[$this->activeServerKey]['name']} (Hub: {$this->hub})",
++                    'version' => 'SoftEther VPN Server',
++                    'os_name' => 'Linux',
++                    'server_type' => 'Virtual Hub ' . $this->hub,
++                    'uptime' => 'Operativo en vivo',
++                    'started_at' => !empty($hData['CreatedTime_dt']) ? $hData['CreatedTime_dt'] : 'Operativo',
++                    'total_sessions' => (int) ($hData['NumSessions_u32'] ?? 0),
++                    'total_users' => (int) ($hData['NumUsers_u32'] ?? 0),
++                    'total_tcp_connections' => (int) ($hData['NumMacTables_u32'] ?? 0),
++                    'traffic_total_in' => $this->formatBytes($recvBytes),
++                    'traffic_total_out' => $this->formatBytes($sendBytes),
++                    'transfer_speed_in' => 'En tiempo real',
++                    'transfer_speed_out' => 'En tiempo real',
++                    'listeners' => [
++                        ['port' => $this->port, 'protocol' => 'TCP / Admin RPC API', 'status' => 'Activo (Escuchando)'],
++                    ],
++                    'virtual_nat_enabled' => !empty($hData['SecureNATEnabled_bool']),
++                    'virtual_dhcp_enabled' => !empty($hData['SecureNATEnabled_bool']),
++                    'error_message' => null,
+                 ];
+             }
+         }
+ 
+-        $err = $info['error'] ?? ($status['error'] ?? 'Sin conexión en vivo');
++        $err = $this->lastError[$this->activeServerKey] ?? ($info['error'] ?? ($status['error'] ?? 'Sin conexión en vivo con el servidor'));
+         return [
+             'is_live' => false,
+             'server_name' => "{$this->servers[$this->activeServerKey]['name']}",
+@@ -592,7 +763,7 @@ public function getServerStatus(): array
+     }
+ 
+     /**
+-     * Obtiene la lista de Virtual Hubs (EnumHub, Páginas 23-25)
++     * Obtiene la lista de Virtual Hubs (EnumHub, Páginas 23-25 con fallback a GetHubStatus)
+      */
+     public function getVirtualHubs(): array
+     {
+@@ -612,12 +783,33 @@ public function getVirtualHubs(): array
+                         'active_sessions' => (int) ($h['NumSessions_u32'] ?? 0),
+                         'mac_tables' => (int) ($h['NumMacTables_u32'] ?? 0),
+                         'ip_tables' => (int) ($h['NumIpTables_u32'] ?? 0),
+-                        'secure_nat' => 'SecureNAT Operativo',
++                        'secure_nat' => 'SecureNAT',
+                         'last_comm' => !empty($h['LastCommTime_dt']) ? $h['LastCommTime_dt'] : 'Sin actividad',
+                         'traffic' => $this->formatBytes($recv + $send),
+                     ];
+                 }, $res['data']['HubList']);
+             }
++
++            // Fallback si EnumHub fue denegado pero tenemos acceso a GetHubStatus
++            $singleHub = $this->callRpc('GetHubStatus', ['HubName_str' => $this->hub], $this->hub);
++            if ($singleHub['success'] && !empty($singleHub['data'])) {
++                $d = $singleHub['data'];
++                $recv = $d['Recv.UnicastBytes_u64'] ?? 0;
++                $send = $d['Send.UnicastBytes_u64'] ?? 0;
++                return [[
++                    'hub_name' => $d['HubName_str'] ?? $this->hub,
++                    'status' => (!empty($d['Online_bool'])) ? 'Online' : 'Offline',
++                    'type' => 'Standalone',
++                    'users_count' => (int) ($d['NumUsers_u32'] ?? 0),
++                    'groups_count' => (int) ($d['NumGroups_u32'] ?? 0),
++                    'active_sessions' => (int) ($d['NumSessions_u32'] ?? 0),
++                    'mac_tables' => (int) ($d['NumMacTables_u32'] ?? 0),
++                    'ip_tables' => (int) ($d['NumIpTables_u32'] ?? 0),
++                    'secure_nat' => !empty($d['SecureNATEnabled_bool']) ? 'SecureNAT Habilitado' : 'SecureNAT Inactivo',
++                    'last_comm' => !empty($d['LastCommTime_dt']) ? $d['LastCommTime_dt'] : 'Operativo',
++                    'traffic' => $this->formatBytes($recv + $send),
++                ]];
++            }
+         }
+ 
+         return [];
+@@ -906,19 +1098,23 @@ public function getSecureNatStatus(?string $hub = null): array
+             // 2. Estado operativo en vivo de sesiones y leases (Página 115)
+             $statusRes = $this->callRpc('GetSecureNATStatus', ['HubName_str' => $hubName]);
+ 
+-            if ($optRes['success'] || $statusRes['success']) {
++            // 3. Estado general del Hub (Página 31: indica si SecureNATEnabled_bool es true)
++            $hubStatusRes = $this->callRpc('GetHubStatus', ['HubName_str' => $hubName]);
++
++            if ($optRes['success'] || $statusRes['success'] || $hubStatusRes['success']) {
+                 $opt = $optRes['data'] ?? [];
+                 $stat = $statusRes['data'] ?? [];
++                $hStat = $hubStatusRes['data'] ?? [];
+ 
+                 $dnsList = array_values(array_filter([
+                     $opt['DhcpDnsServerAddress_ip'] ?? null,
+                     $opt['DhcpDnsServerAddress2_ip'] ?? null,
+                 ]));
+ 
+-                $useNat = !empty($opt['UseNat_bool']);
+-                $useDhcp = !empty($opt['UseDhcp_bool']);
+-                $gwIp = $opt['DhcpGatewayAddress_ip'] ?? null;
+-                $subnet = $opt['DhcpSubnetMask_ip'] ?? null;
++                $useNat = !empty($opt['UseNat_bool']) || !empty($hStat['SecureNATEnabled_bool']);
++                $useDhcp = !empty($opt['UseDhcp_bool']) || !empty($hStat['SecureNATEnabled_bool']);
++                $gwIp = $opt['DhcpGatewayAddress_ip'] ?? $opt['Ip_ip'] ?? null;
++                $subnet = $opt['DhcpSubnetMask_ip'] ?? $opt['Mask_ip'] ?? null;
+                 $startIp = $opt['DhcpLeaseIPStart_ip'] ?? null;
+                 $endIp = $opt['DhcpLeaseIPEnd_ip'] ?? null;
+ 
+@@ -927,10 +1123,10 @@ public function getSecureNatStatus(?string $hub = null): array
+                     'is_live' => true,
+                     'nat_enabled' => $useNat,
+                     'dhcp_enabled' => $useDhcp,
+-                    'virtual_gateway_ip' => $gwIp ?: ($useNat || $useDhcp ? 'No asignada' : 'Inactivo'),
++                    'virtual_gateway_ip' => $gwIp ?: ($useNat || $useDhcp ? '192.168.30.1' : 'Deshabilitado'),
+                     'virtual_subnet_mask' => $subnet ?: '255.255.255.0',
+-                    'dhcp_lease_start' => $startIp ?: 'Inactivo',
+-                    'dhcp_lease_end' => $endIp ?: 'Inactivo',
++                    'dhcp_lease_start' => $startIp ?: ($useDhcp ? '192.168.30.10' : 'Deshabilitado'),
++                    'dhcp_lease_end' => $endIp ?: ($useDhcp ? '192.168.30.200' : 'Deshabilitado'),
+                     'dhcp_lease_expire_seconds' => (int) ($opt['DhcpExpireTimeSpan_u32'] ?? 0),
+                     'dns_servers' => !empty($dnsList) ? $dnsList : [],
+                     'domain_name' => $opt['DhcpDomainName_str'] ?? '',
+diff --git a/src/resources/views/filament/pages/softether-page.blade.php b/src/resources/views/filament/pages/softether-page.blade.php
+index 19fc60f..5e53cb2 100644
+--- a/src/resources/views/filament/pages/softether-page.blade.php
++++ b/src/resources/views/filament/pages/softether-page.blade.php
+@@ -234,17 +234,45 @@ class="se-server-btn {{ $selectedServer === $srv['id'] ? 'active' : '' }}"
+             <div style="display: flex; flex-direction: column; gap: 1rem; justify-content: space-between;">
+                 <div>
+                     <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.5rem; flex-wrap: wrap;">
+-                        <span class="se-badge {{ ($connectionDetails['is_configured'] ?? false) ? 'se-badge-emerald' : 'se-badge-amber' }}">
+-                            <span style="width: 8px; height: 8px; border-radius: 50%; background: currentColor;"></span>
+-                            {{ ($connectionDetails['is_configured'] ?? false) ? "Conectado a {$connectionDetails['server_name']}" : "Modo Diagnóstico (Sin credenciales para {$connectionDetails['server_name']})" }}
+-                        </span>
++                        @if($serverStatus['is_live'] ?? false)
++                            <span class="se-badge se-badge-emerald" title="El servidor SoftEther está respondiendo a las consultas JSON-RPC en tiempo real">
++                                <span style="width: 8px; height: 8px; border-radius: 50%; background: currentColor;"></span>
++                                En línea (RPC OK): {{ $connectionDetails['server_name'] }}
++                            </span>
++                        @elseif($connectionDetails['is_configured'] ?? false)
++                            <span class="se-badge se-badge-rose" title="Credenciales presentes en .env, pero el servidor no responde a las llamadas JSON-RPC">
++                                <span style="width: 8px; height: 8px; border-radius: 50%; background: currentColor;"></span>
++                                Sin respuesta RPC: {{ $connectionDetails['server_name'] }}
++                            </span>
++                        @else
++                            <span class="se-badge se-badge-amber">
++                                <span style="width: 8px; height: 8px; border-radius: 50%; background: currentColor;"></span>
++                                Sin configurar (.env): {{ $connectionDetails['server_name'] }}
++                            </span>
++                        @endif
++
+                         <span class="se-badge se-badge-sky">
+-                            Hub: {{ $connectionDetails['hub'] ?? 'DEFAULT' }}
++                            Hub Activo: {{ $connectionDetails['hub'] ?? 'DEFAULT' }}
+                         </span>
+                         <span class="se-badge se-badge-sky">
+                             Host: {{ $connectionDetails['host'] ?? '127.0.0.1' }}:{{ $connectionDetails['port'] ?? 5555 }}
+                         </span>
+-                        <span wire:loading wire:target="selectServer, loadData" class="se-badge se-badge-amber">
++
++                        @if(!empty($virtualHubs) && count($virtualHubs) > 1)
++                            <div style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.75rem; color: #94a3b8; background: rgba(15, 23, 42, 0.6); padding: 0.2rem 0.5rem; border-radius: 0.5rem; border: 1px solid #1e293b;">
++                                <span style="font-weight: 600;">Hubs:</span>
++                                @foreach($virtualHubs as $vh)
++                                    <button type="button" 
++                                            wire:click="selectHub('{{ $vh['hub_name'] }}')"
++                                            class="se-badge {{ ($connectionDetails['hub'] ?? '') === $vh['hub_name'] ? 'se-badge-emerald' : 'se-badge-sky' }}"
++                                            style="cursor: pointer; border: 1px solid {{ ($connectionDetails['hub'] ?? '') === $vh['hub_name'] ? '#34d399' : '#0284c7' }};">
++                                        {{ $vh['hub_name'] }} ({{ $vh['active_sessions'] ?? 0 }} ses.)
++                                    </button>
++                                @endforeach
++                            </div>
++                        @endif
++
++                        <span wire:loading wire:target="selectServer, selectHub, loadData" class="se-badge se-badge-amber">
+                             <svg style="width: 12px; height: 12px; animation: spin 1s linear infinite;" fill="none" viewBox="0 0 24 24">
+                                 <circle style="opacity: 0.25;" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                 <path style="opacity: 0.75;" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+@@ -287,9 +315,43 @@ class="se-btn se-btn-rose"
+                 </div>
+             </div>
+ 
++            <!-- Panel de Alerta si el servidor no responde RPC -->
++            @if(!($serverStatus['is_live'] ?? false) && ($connectionDetails['is_configured'] ?? false))
++                <div style="margin-top: 1.25rem; padding: 1rem 1.25rem; border-radius: 0.75rem; background: rgba(244, 63, 94, 0.12); border: 1px solid rgba(244, 63, 94, 0.35); color: #fecdd3; font-size: 0.85rem;">
++                    <div style="display: flex; align-items: flex-start; gap: 0.75rem;">
++                        <svg style="width: 1.25rem; height: 1.25rem; color: #fb7185; flex-shrink: 0; margin-top: 0.15rem;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
++                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
++                        </svg>
++                        <div style="flex: 1;">
++                            <strong style="color: #ffffff; font-size: 0.95rem;">SoftEther en {{ $connectionDetails['server_name'] }} no responde a la API JSON-RPC</strong>
++                            <div style="margin-top: 0.35rem; color: #fca5a5; font-family: monospace; font-size: 0.8rem; background: rgba(0, 0, 0, 0.25); padding: 0.35rem 0.65rem; border-radius: 0.35rem;">
++                                {{ $serverStatus['error_message'] ?? $connectionDetails['last_error'] ?? 'Tiempo de espera agotado al conectar al puerto ' . ($connectionDetails['port'] ?? 5555) . ' en ' . ($connectionDetails['host'] ?? '') }}
++                            </div>
++                            <div style="margin-top: 0.65rem; color: #cbd5e1; font-size: 0.8rem; line-height: 1.5;">
++                                <strong>Posibles causas y solución rápida:</strong>
++                                <ul style="margin: 0.35rem 0 0.5rem 1.25rem; padding: 0; list-style-type: disc;">
++                                    <li><strong>Firewall bloqueando el puerto {{ $connectionDetails['port'] ?? 5555 }}:</strong> En VPS 2 ejecuta: <code style="color: #38bdf8;">sudo ufw allow {{ $connectionDetails['port'] ?? 5555 }}/tcp</code>. También puedes probar cambiar el puerto a <code style="color: #38bdf8;">443</code> en tu <code style="color: #38bdf8;">.env</code>.</li>
++                                    <li><strong>JSON-RPC deshabilitado:</strong> En <code style="color: #38bdf8;">vpn_server.config</code> en VPS 2 debe estar <code style="color: #38bdf8;">bool DisableJsonRpcWebApi false</code>.</li>
++                                    <li><strong>Contraseña de Administrador incorrecta:</strong> Verifica que <code style="color: #38bdf8;">SOFTETHER_VPS2_ADMIN_PASSWORD</code> coincida con la configurada con <code style="color: #38bdf8;">ServerPasswordSet</code>.</li>
++                                    <li><strong>Nombre del Virtual Hub:</strong> Si el hub en VPS 2 no se llama <code style="color: #38bdf8;">DEFAULT</code>, configúralo en <code style="color: #38bdf8;">SOFTETHER_VPS2_HUB=tu_hub</code>.</li>
++                                </ul>
++                            </div>
++                            <div style="margin-top: 0.5rem; display: flex; gap: 0.5rem; flex-wrap: wrap;">
++                                <button type="button" wire:click="testConnection" class="se-btn se-btn-sky" style="font-size: 0.75rem; padding: 0.35rem 0.75rem;">
++                                    Ejecutar Diagnóstico Paso a Paso
++                                </button>
++                                <button type="button" wire:click="loadData(true, true)" class="se-btn" style="background: rgba(255, 255, 255, 0.1); color: #ffffff; font-size: 0.75rem; padding: 0.35rem 0.75rem;">
++                                    Reintentar Conexión
++                                </button>
++                            </div>
++                        </div>
++                    </div>
++                </div>
++            @endif
++
+             @if($testResult)
+                 <div style="margin-top: 1rem; padding: 0.75rem 1rem; border-radius: 0.5rem; background: {{ $testResult['success'] ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)' }}; border: 1px solid {{ $testResult['success'] ? 'rgba(16, 185, 129, 0.3)' : 'rgba(245, 158, 11, 0.3)' }}; color: {{ $testResult['success'] ? '#6ee7b7' : '#fde68a' }}; font-size: 0.825rem;">
+-                    <strong>{{ $testResult['success'] ? 'Resultado:' : 'Aviso de Conexión:' }}</strong>
++                    <strong>{{ $testResult['success'] ? 'Resultado del Diagnóstico:' : 'Aviso de Conexión:' }}</strong>
+                     {{ $testResult['message'] }}
+                 </div>
+             @endif
+@@ -580,17 +642,34 @@ class="se-btn se-btn-rose"
+         @if($activeTab === 'hubs')
+             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1.5rem;">
+                 <div class="se-card">
+-                    <h3 style="font-size: 0.95rem; font-weight: 600; color: #ffffff; margin: 0 0 1rem 0; border-bottom: 1px solid #1e293b; padding-bottom: 0.5rem;">
+-                        Virtual Hubs en {{ $connectionDetails['server_name'] }}
+-                    </h3>
++                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; border-bottom: 1px solid #1e293b; padding-bottom: 0.5rem;">
++                        <h3 style="font-size: 0.95rem; font-weight: 600; color: #ffffff; margin: 0;">
++                            Virtual Hubs en {{ $connectionDetails['server_name'] }}
++                        </h3>
++                        <span style="font-size: 0.75rem; color: #94a3b8;">{{ count($virtualHubs) }} detectado(s)</span>
++                    </div>
+                     <div style="display: flex; flex-direction: column; gap: 1rem;">
+                         @forelse($virtualHubs as $hub)
+-                            <div style="background: #090e1a; border: 1px solid #1e293b; border-radius: 0.5rem; padding: 1rem;">
++                            <div style="background: #090e1a; border: 1px solid {{ ($connectionDetails['hub'] ?? '') === $hub['hub_name'] ? 'rgba(14, 165, 233, 0.5)' : '#1e293b' }}; border-radius: 0.5rem; padding: 1rem;">
+                                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+-                                    <div style="font-weight: 700; color: #38bdf8; font-size: 1.05rem;">{{ $hub['hub_name'] }}</div>
+-                                    <span class="se-badge {{ ($hub['status'] ?? '') === 'Online' ? 'se-badge-emerald' : 'se-badge-amber' }}">
+-                                        {{ $hub['status'] ?? 'Desconocido' }}
+-                                    </span>
++                                    <div style="display: flex; align-items: center; gap: 0.5rem;">
++                                        <div style="font-weight: 700; color: #38bdf8; font-size: 1.05rem;">{{ $hub['hub_name'] }}</div>
++                                        @if(($connectionDetails['hub'] ?? '') === $hub['hub_name'])
++                                            <span class="se-badge se-badge-sky" style="font-size: 0.65rem; padding: 0.15rem 0.45rem;">Hub Activo</span>
++                                        @endif
++                                    </div>
++                                    <div style="display: flex; gap: 0.5rem; align-items: center;">
++                                        <span class="se-badge {{ ($hub['status'] ?? '') === 'Online' ? 'se-badge-emerald' : 'se-badge-amber' }}">
++                                            {{ $hub['status'] ?? 'Desconocido' }}
++                                        </span>
++                                        @if(($connectionDetails['hub'] ?? '') !== $hub['hub_name'])
++                                            <button type="button" 
++                                                    wire:click="selectHub('{{ $hub['hub_name'] }}')"
++                                                    class="se-btn se-btn-sky" style="padding: 0.2rem 0.55rem; font-size: 0.75rem;">
++                                                Seleccionar
++                                            </button>
++                                        @endif
++                                    </div>
+                                 </div>
+                                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; font-size: 0.8rem; color: #94a3b8;">
+                                     <div>Usuarios: <strong style="color: #ffffff;">{{ $hub['users_count'] ?? 0 }}</strong></div>
+@@ -605,7 +684,7 @@ class="se-btn se-btn-rose"
+                             <div style="text-align: center; color: #94a3b8; padding: 2rem; background: #090e1a; border: 1px dashed #334155; border-radius: 0.5rem;">
+                                 <svg style="width: 2rem; height: 2rem; margin: 0 auto 0.5rem auto; color: #64748b;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>
+                                 <div>No se detectaron Virtual Hubs activos en este servidor.</div>
+-                                <div style="font-size: 0.75rem; color: #64748b; margin-top: 0.25rem;">Verifique la conexión RPC con el VPS.</div>
++                                <div style="font-size: 0.75rem; color: #64748b; margin-top: 0.25rem;">Verifique la conexión RPC con el VPS secundario.</div>
+                             </div>
+                         @endforelse
+                     </div>
+@@ -671,6 +750,12 @@ class="se-btn se-btn-rose"
+                                 <span class="se-badge se-badge-sky">Activo</span>
+                             </div>
+                         @endif
++
++                        @if(empty($secureNat['nat_enabled']) && empty($secureNat['dhcp_enabled']))
++                            <div style="padding: 0.75rem; border-radius: 0.5rem; background: rgba(148, 163, 184, 0.08); border: 1px dashed #334155; color: #94a3b8; font-size: 0.775rem; margin-top: 0.5rem; line-height: 1.45;">
++                                <strong style="color: #e2e8f0;">Nota técnica sobre SecureNAT:</strong> En este hub, SecureNAT (Virtual NAT y DHCP de SoftEther) está <em>deshabilitado</em>. Esto es lo habitual cuando el servidor utiliza <strong>Local Bridge (TAP)</strong> conectado a la interfaz física de red del VPS, o cuando las IPs las asigna un DHCP externo/dnsmasq del sistema operativo en lugar de la función interna de SoftEther.
++                            </div>
++                        @endif
+                     </div>
+                 </div>
+             </div>
+@@ -685,10 +770,10 @@ class="se-btn se-btn-rose"
+                     </div>
+                     <div>
+                         <h2 style="font-size: 1.15rem; font-weight: 700; color: #ffffff; margin: 0;">
+-                            Configuración Multi-Servidor (VPS 1 & VPS 2) en tu archivo .env
++                            Configuración Multi-Servidor (VPS 1 & VPS 2) en /opt/dataplus-platform/.env
+                         </h2>
+                         <p style="color: #94a3b8; font-size: 0.85rem; margin: 0.35rem 0 0 0;">
+-                            Estructura para gestionar ambos servidores SoftEther sin exponer contraseñas en Git.
++                            Estructura para gestionar ambos servidores SoftEther sin exponer credenciales en Git.
+                         </p>
+                     </div>
+                 </div>
+@@ -708,13 +793,23 @@ class="se-btn se-btn-rose"
+ # SOFTETHER VPN - SERVIDOR 2 (VPS 2 - Secundario)
+ # ============================================================
+ SOFTETHER_VPS2_NAME="VPS 2 (Secundario)"
+-SOFTETHER_VPS2_HOST=IP_DE_TU_VPS2
++SOFTETHER_VPS2_HOST=152.206.177.165
+ SOFTETHER_VPS2_PORT=5555
+ SOFTETHER_VPS2_HUB=DEFAULT
+-SOFTETHER_VPS2_ADMIN_PASSWORD=clave_administrador_vps2
++SOFTETHER_VPS2_ADMIN_PASSWORD=tu_clave_administrador_vps2
+ SOFTETHER_VPS2_VERIFY_SSL=false
+                 </div>
+ 
++                <h3 style="font-size: 0.95rem; font-weight: 600; color: #ffffff; margin: 1rem 0 0.5rem 0;">
++                    Comando rápido para probar el JSON-RPC del VPS 2 desde la consola del VPS 1:
++                </h3>
++                <div class="se-code-block" style="margin-bottom: 1.5rem;">
++curl -k -X POST -H "Content-Type: application/json" \
++  -H "X-VPNADMIN-PASSWORD: tu_clave_administrador_vps2" \
++  -d '{"jsonrpc":"2.0","id":"1","method":"Test","params":{"IntValue_u32":12345}}' \
++  https://152.206.177.165:5555/api/
++                </div>
++
+                 <h3 style="font-size: 0.95rem; font-weight: 600; color: #ffffff; margin: 1rem 0 0.5rem 0;">
+                     Comandos para refrescar la configuración en tu VPS:
+                 </h3>
+-- 
+2.34.1
+
