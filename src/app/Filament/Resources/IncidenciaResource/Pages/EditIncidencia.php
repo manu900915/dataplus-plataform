@@ -26,12 +26,98 @@ class EditIncidencia extends EditRecord
 
     public function mount(int | string $record): void
     {
-        $this->tabActual = request()->query('tab', 'entrada');
         parent::mount($record);
+        $slugs = [
+            1 => 'entrada',
+            2 => 'asignacion',
+            3 => 'diagnostico',
+            4 => 'campo',
+            5 => 'cierre',
+            6 => 'post-incidente',
+        ];
+        $tabIdx = IncidenciaResource::resolverTabInicial($this->record, request()->query('tab'));
+        $this->tabActual = $slugs[$tabIdx] ?? 'entrada';
+    }
+
+    protected function valorActualCampo(string $campo): mixed
+    {
+        $d = is_array($this->data) ? $this->data : [];
+        if (array_key_exists($campo, $d)) {
+            return $d[$campo];
+        }
+
+        return $this->record?->{$campo};
+    }
+
+    protected function tieneArchivosCargados(mixed $valor): bool
+    {
+        if (is_array($valor)) {
+            return count(array_filter($valor, fn ($v) => !empty($v))) > 0;
+        }
+
+        return !empty($valor);
+    }
+
+    public function puedeAvanzarDesdeTabActual(): bool
+    {
+        $record = $this->record;
+        $user = auth()->user();
+        if (!$record || !$user) {
+            return false;
+        }
+
+        $actual = $this->tabActual ?: 'entrada';
+
+        return match ($actual) {
+            'entrada' => !empty($this->valorActualCampo('canal_entrada'))
+                && !empty($this->valorActualCampo('cliente_id'))
+                && trim((string) ($this->valorActualCampo('ventana_horaria') ?? '')) !== ''
+                && !empty($this->valorActualCampo('tipo'))
+                && !empty($this->valorActualCampo('prioridad'))
+                && trim((string) ($this->valorActualCampo('titulo') ?? '')) !== ''
+                && trim((string) ($this->valorActualCampo('descripcion') ?? '')) !== ''
+                && (IncidenciaAccess::canEditarEntrada($user, $record) || $record->tieneEntradaCompleta()),
+
+            'asignacion' => !empty($this->valorActualCampo('tecnico_id'))
+                && (IncidenciaAccess::canAsignar($user, $record) || $record->tieneAsignacionBaseCompleta()),
+
+            'diagnostico' => trim((string) ($this->valorActualCampo('diagnostico') ?? '')) !== ''
+                && trim((string) ($this->valorActualCampo('propuesta_solucion') ?? '')) !== ''
+                && ((float) ($this->valorActualCampo('tiempo_estimado_horas') ?? 0)) > 0
+                && (IncidenciaAccess::canEditarDiagnostico($user, $record) || $record->tieneDiagnosticoCompleto()),
+
+            'campo' => (
+                !(bool) $this->valorActualCampo('requiere_visita_campo')
+                || (
+                    $this->tieneArchivosCargados($this->valorActualCampo('fotos_antes'))
+                    && $this->tieneArchivosCargados($this->valorActualCampo('fotos_despues'))
+                    && (
+                        !in_array($this->valorActualCampo('acta_conformidad_estado'), ['conforme', 'no_conforme'], true)
+                        || $this->tieneArchivosCargados($this->valorActualCampo('acta_conformidad_archivo'))
+                    )
+                    && (
+                        !(bool) $this->valorActualCampo('escalada_nivel_3')
+                        || !empty($this->valorActualCampo('nivel_3_departamento'))
+                    )
+                )
+            ) && (IncidenciaAccess::canEditarCampo($user, $record) || $record->tieneCierreHabilitado()),
+
+            'cierre' => $record->estado === 'Cerrada',
+
+            default => false,
+        };
     }
 
     public function saveAndContinue(): void
     {
+        if (!$this->puedeAvanzarDesdeTabActual()) {
+            Notification::make()
+                ->title('Aún no puedes avanzar')
+                ->body('Completa los campos obligatorios de esta etapa (con el rol responsable) para desbloquear la siguiente pestaña.')
+                ->warning()
+                ->send();
+            return;
+        }
         $this->continuarDespuesDeGuardar = true;
         $this->save();
     }
@@ -50,6 +136,7 @@ class EditIncidencia extends EditRecord
                 ->label('Aceptar y seguir')
                 ->icon('heroicon-m-arrow-right')
                 ->action('saveAndContinue')
+                ->disabled(fn () => !$this->puedeAvanzarDesdeTabActual())
                 ->color('info'),
 
             Actions\Action::make('cancel')

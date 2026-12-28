@@ -237,20 +237,74 @@ class IncidenciaResource extends Resource
         return $cliente->id;
     }
 
+    /**
+     * Devuelve los índices (1..6) de las pestañas bloqueadas porque faltan obligatorios de la etapa anterior.
+     */
+    public static function getLockedTabs(?Incidencia $record): array
+    {
+        if ($record === null) {
+            return [2, 3, 4, 5, 6];
+        }
+
+        $locked = [];
+        if (!$record->tieneEntradaCompleta()) {
+            $locked[] = 2;
+        }
+        if (!$record->tieneEntradaCompleta() || !$record->tieneAsignacionBaseCompleta()) {
+            $locked[] = 3;
+        }
+        if (!$record->tieneCampoHabilitado()) {
+            $locked[] = 4;
+        }
+        if (!$record->tieneCierreHabilitado()) {
+            $locked[] = 5;
+        }
+        if ($record->estado !== 'Cerrada') {
+            $locked[] = 6;
+        }
+
+        return $locked;
+    }
+
+    /**
+     * Impide abrir una pestaña bloqueada manipulando el parámetro ?tab= en la URL.
+     */
+    public static function resolverTabInicial(?Incidencia $record, ?string $tabQuery): int
+    {
+        $requested = match ($tabQuery) {
+            'asignacion'     => 2,
+            'diagnostico'    => 3,
+            'campo'          => 4,
+            'cierre'         => 5,
+            'post-incidente' => 6,
+            default          => 1,
+        };
+
+        $locked = static::getLockedTabs($record);
+        if (!in_array($requested, $locked, true)) {
+            return $requested;
+        }
+
+        for ($i = $requested - 1; $i >= 1; $i--) {
+            if (!in_array($i, $locked, true)) {
+                return $i;
+            }
+        }
+
+        return 1;
+    }
+
     public static function form(Form $form): Form
     {
         return $form
             ->schema([
+                Forms\Components\View::make('filament.resources.incidencia-resource.components.wizard-tab-guard')
+                    ->columnSpanFull(),
+
                 Forms\Components\Tabs::make('FlujoIncidencia')
                     ->columnSpanFull()
-                    ->activeTab(fn () => match (request()->query('tab')) {
-                        'asignacion'     => 2,
-                        'diagnostico'    => 3,
-                        'campo'          => 4,
-                        'cierre'         => 5,
-                        'post-incidente' => 6,
-                        default          => 1,
-                    })
+                    ->extraAttributes(['data-wizard-tabs' => '1'])
+                    ->activeTab(fn (?Incidencia $record) => static::resolverTabInicial($record, request()->query('tab')))
                     ->tabs([
                         // ─── 1. ENTRADA ───
                         Forms\Components\Tabs\Tab::make('Entrada')
@@ -461,6 +515,7 @@ class IncidenciaResource extends Resource
                                             ->label('Ventana Horaria')
                                             ->default('09:00')
                                             ->required()
+                                            ->live(debounce: 350)
                                             ->disabled(fn () => !IncidenciaAccess::canEditarVentanaHoraria(auth()->user()))
                                             ->dehydrated(true)
                                             ->placeholder('09:00')
@@ -490,6 +545,7 @@ class IncidenciaResource extends Resource
                                             ])
                                             ->required()
                                             ->default('CCTV')
+                                            ->live()
                                             ->native(false),
 
                                         Forms\Components\Select::make('prioridad')
@@ -497,6 +553,7 @@ class IncidenciaResource extends Resource
                                             ->options(Incidencia::PRIORIDAD_LABELS)
                                             ->required()
                                             ->default('Media')
+                                            ->live()
                                             ->native(false),
 
                                         Forms\Components\Select::make('tipo_atencion')
@@ -534,12 +591,14 @@ class IncidenciaResource extends Resource
                                         Forms\Components\TextInput::make('titulo')
                                             ->label('Asunto / Título de la Falla')
                                             ->required()
+                                            ->live(debounce: 350)
                                             ->placeholder('Ej: Pérdida de señal en cámara entrada principal')
                                             ->maxLength(255),
 
                                         Forms\Components\Textarea::make('descripcion')
                                             ->label('Descripción Literal de la Falla')
                                             ->required()
+                                            ->live(debounce: 350)
                                             ->rows(3),
 
                                         Forms\Components\FileUpload::make('evidencias_entrada')
@@ -557,8 +616,8 @@ class IncidenciaResource extends Resource
                         // ─── ASIGNACIÓN ───
                         Forms\Components\Tabs\Tab::make('Asignación')
                             ->id('asignacion')
-                            ->icon('heroicon-o-paper-airplane')
-                            ->disabled(fn (?Incidencia $record) => $record === null || !$record->tieneEntradaCompleta())
+                            ->icon(fn (?Incidencia $record) => in_array(2, static::getLockedTabs($record), true) ? 'heroicon-o-lock-closed' : 'heroicon-o-paper-airplane')
+                            ->disabled(fn (?Incidencia $record) => in_array(2, static::getLockedTabs($record), true))
                             ->schema([
                                 Forms\Components\Section::make('Distribución y Equipo Convocado')
                                     ->description('Asigna un responsable para habilitar la pestaña Diagnóstico Técnico. Si Comercial se la asigna a sí mismo, solo podrá realizar diagnóstico remoto (sin Intervención en Campo).')
@@ -653,10 +712,8 @@ class IncidenciaResource extends Resource
                         // ─── DIAGNÓSTICO TÉCNICO Y PLAN DE ACCIÓN ───
                         Forms\Components\Tabs\Tab::make('Diagnóstico Técnico')
                             ->id('diagnostico')
-                            ->icon('heroicon-o-cpu-chip')
-                            ->disabled(fn (?Incidencia $record) => $record === null
-                                || !$record->tieneEntradaCompleta()
-                                || !$record->tieneAsignacionBaseCompleta())
+                            ->icon(fn (?Incidencia $record) => in_array(3, static::getLockedTabs($record), true) ? 'heroicon-o-lock-closed' : 'heroicon-o-cpu-chip')
+                            ->disabled(fn (?Incidencia $record) => in_array(3, static::getLockedTabs($record), true))
                             ->schema([
                                 Forms\Components\Section::make('Modalidad de Atención')
                                     ->description('Define si la incidencia se atiende por diagnóstico remoto o requiere Intervención en Campo.')
@@ -688,6 +745,7 @@ class IncidenciaResource extends Resource
                                         Forms\Components\Textarea::make('diagnostico')
                                             ->label('Informe Diagnóstico / Síntomas Reproducidos')
                                             ->rows(3)
+                                            ->live(debounce: 350)
                                             ->columnSpanFull()
                                             ->required(fn (?Incidencia $record) => $record !== null
                                                 && $record->tieneAsignacionBaseCompleta()
@@ -697,6 +755,7 @@ class IncidenciaResource extends Resource
                                         Forms\Components\Textarea::make('propuesta_solucion')
                                             ->label('Propuesta de Solución o Solución en sí')
                                             ->rows(3)
+                                            ->live(debounce: 350)
                                             ->required(fn (?Incidencia $record) => $record !== null
                                                 && $record->tieneAsignacionBaseCompleta()
                                                 && IncidenciaAccess::canEditarDiagnostico(auth()->user(), $record)
@@ -707,6 +766,7 @@ class IncidenciaResource extends Resource
                                             ->numeric()
                                             ->step(0.5)
                                             ->minValue(0.25)
+                                            ->live(debounce: 350)
                                             ->required(fn (?Incidencia $record) => $record !== null
                                                 && $record->tieneAsignacionBaseCompleta()
                                                 && IncidenciaAccess::canEditarDiagnostico(auth()->user(), $record)
@@ -754,8 +814,8 @@ class IncidenciaResource extends Resource
                         // ─── INTERVENCIÓN EN CAMPO ───
                         Forms\Components\Tabs\Tab::make('Intervención en Campo')
                             ->id('campo')
-                            ->icon('heroicon-o-wrench-screwdriver')
-                            ->disabled(fn (?Incidencia $record) => $record === null || !$record->tieneCampoHabilitado())
+                            ->icon(fn (?Incidencia $record) => in_array(4, static::getLockedTabs($record), true) ? 'heroicon-o-lock-closed' : 'heroicon-o-wrench-screwdriver')
+                            ->disabled(fn (?Incidencia $record) => in_array(4, static::getLockedTabs($record), true))
                             ->schema([
                                 Forms\Components\Section::make('Checklist de Intervención')
                                     ->description('Se incluye automáticamente en la Orden de Trabajo de Intervención en Campo.')
@@ -812,6 +872,7 @@ class IncidenciaResource extends Resource
                                             ->label('Fotos ANTES de la intervención')
                                             ->image()
                                             ->multiple()
+                                            ->live()
                                             ->required(fn (?Incidencia $record, Get $get) => ($record?->estado === 'En_Progreso') || (bool) $get('requiere_visita_campo'))
                                             ->disk('public')
                                             ->directory('incidencias/fotos-antes')
@@ -822,6 +883,7 @@ class IncidenciaResource extends Resource
                                             ->label('Fotos DESPUÉS y etiquetado')
                                             ->image()
                                             ->multiple()
+                                            ->live()
                                             ->required(fn (?Incidencia $record, Get $get) => ($record?->estado === 'En_Progreso') || (bool) $get('requiere_visita_campo'))
                                             ->disk('public')
                                             ->directory('incidencias/fotos-despues')
@@ -844,6 +906,7 @@ class IncidenciaResource extends Resource
 
                                         Forms\Components\FileUpload::make('acta_conformidad_archivo')
                                             ->label('Evidencia del Acta de Conformidad (Escaneo / Foto)')
+                                            ->live()
                                             ->required(fn (Get $get) => in_array($get('acta_conformidad_estado'), ['conforme', 'no_conforme'], true))
                                             ->disk('public')
                                             ->directory('incidencias/actas')
@@ -875,6 +938,7 @@ class IncidenciaResource extends Resource
                                         Forms\Components\Select::make('nivel_3_departamento')
                                             ->label('Área Nivel 3')
                                             ->options(Incidencia::NIVEL_3_LABELS)
+                                            ->live()
                                             ->required(fn (Get $get) => (bool) $get('escalada_nivel_3'))
                                             ->visible(fn (Get $get) => (bool) $get('escalada_nivel_3'))
                                             ->native(false)
@@ -891,8 +955,8 @@ class IncidenciaResource extends Resource
                         // ─── CIERRE (3 ROLES) ───
                         Forms\Components\Tabs\Tab::make('Cierre')
                             ->id('cierre')
-                            ->icon('heroicon-o-check-badge')
-                            ->disabled(fn (?Incidencia $record) => $record === null || !$record->tieneCierreHabilitado())
+                            ->icon(fn (?Incidencia $record) => in_array(5, static::getLockedTabs($record), true) ? 'heroicon-o-lock-closed' : 'heroicon-o-check-badge')
+                            ->disabled(fn (?Incidencia $record) => in_array(5, static::getLockedTabs($record), true))
                             ->schema([
                                 Forms\Components\Section::make('Técnico / Especialista · Cierre Técnico')
                                     ->description('Campos obligatorios para culminar la incidencia técnicamente.')
@@ -1017,8 +1081,8 @@ class IncidenciaResource extends Resource
                         // ─── ANÁLISIS POST-INCIDENTE Y BASE DE CONOCIMIENTO ───
                         Forms\Components\Tabs\Tab::make('Análisis Post-Incidente y Base de Conocimiento')
                             ->id('post-incidente')
-                            ->icon('heroicon-o-light-bulb')
-                            ->disabled(fn (?Incidencia $record) => $record === null || $record->estado !== 'Cerrada')
+                            ->icon(fn (?Incidencia $record) => in_array(6, static::getLockedTabs($record), true) ? 'heroicon-o-lock-closed' : 'heroicon-o-light-bulb')
+                            ->disabled(fn (?Incidencia $record) => in_array(6, static::getLockedTabs($record), true))
                             ->schema([
                                 Forms\Components\Section::make('Análisis Post-Incidente y Base de Conocimiento')
                                     ->description('Completado por Comercial, Técnico/Especialista involucrado o Supervisor una vez cerrada la incidencia.')
