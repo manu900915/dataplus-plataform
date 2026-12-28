@@ -2,10 +2,10 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Filament\Resources\IncidenciaResource;
 use App\Http\Controllers\Controller;
 use App\Models\ApiToken;
 use App\Models\User;
+use App\Support\IncidenciaAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -125,7 +125,10 @@ class AuthApiController extends Controller
             'photo_path' => $user->photo_path,
             'roles' => $roles,
             'permissions' => $permissions,
-            'can_cambiar_estado' => IncidenciaResource::canCambiarEstado($user),
+            'role_key' => IncidenciaAccess::roleKey($user),
+            'can_crear_incidencias' => IncidenciaAccess::canCrear($user),
+            'can_cambiar_estado' => IncidenciaAccess::isSupervisorOrAdmin($user),
+            'can_gestionar_flujo' => IncidenciaAccess::isSupervisorOrAdmin($user),
         ];
     }
 }

@@ -4,6 +4,8 @@ namespace App\Filament\Resources\IncidenciaResource\RelationManagers;
 
 use App\Filament\Resources\IncidenciaResource;
 use App\Models\OrdenTrabajo;
+use App\Services\IncidenciaNotificationService;
+use App\Support\IncidenciaAccess;
 use Filament\Forms;
 use Filament\Forms\Form;
 use Filament\Notifications\Notification;
@@ -216,6 +218,7 @@ class OrdenesTrabajoRelationManager extends RelationManager
             ->headerActions([
                 Tables\Actions\CreateAction::make()
                     ->label('Emitir Nueva OT')
+                    ->visible(fn () => IncidenciaAccess::isSupervisorOrAdmin(auth()->user()) || IncidenciaAccess::canEditarDatos(auth()->user(), $this->getOwnerRecord()))
                     ->after(function (OrdenTrabajo $record) {
                         $this->getOwnerRecord()?->registrarDocumento(
                             2,
@@ -225,6 +228,7 @@ class OrdenesTrabajoRelationManager extends RelationManager
                             null,
                             true
                         );
+                        IncidenciaNotificationService::notificarOtEmitida($record, auth()->user());
                     }),
             ])
             ->actions([
@@ -240,7 +244,7 @@ class OrdenesTrabajoRelationManager extends RelationManager
                         ->label('Descargar PDF')
                         ->icon('heroicon-m-arrow-down-tray')
                         ->color('success')
-                        ->visible(fn (OrdenTrabajo $record) => $record->estaAcusada())
+                        ->visible(fn (OrdenTrabajo $record) => IncidenciaAccess::canDescargarOImprimirOt(auth()->user(), $record))
                         ->url(fn (OrdenTrabajo $record) => route('ordenes-trabajo.pdf', $record))
                         ->openUrlInNewTab(),
 
@@ -248,7 +252,7 @@ class OrdenesTrabajoRelationManager extends RelationManager
                         ->label('Imprimir OT')
                         ->icon('heroicon-m-printer')
                         ->color('gray')
-                        ->visible(fn (OrdenTrabajo $record) => $record->estaAcusada())
+                        ->visible(fn (OrdenTrabajo $record) => IncidenciaAccess::canDescargarOImprimirOt(auth()->user(), $record))
                         ->url(fn (OrdenTrabajo $record) => route('ordenes-trabajo.imprimir', $record))
                         ->openUrlInNewTab(),
 
@@ -256,7 +260,7 @@ class OrdenesTrabajoRelationManager extends RelationManager
                         ->label('Acusar Recibo')
                         ->icon('heroicon-m-hand-thumb-up')
                         ->color('info')
-                        ->visible(fn (OrdenTrabajo $record) => empty($record->acuse_recibo_at))
+                        ->visible(fn (OrdenTrabajo $record) => empty($record->acuse_recibo_at) && (IncidenciaAccess::isSupervisorOrAdmin(auth()->user()) || IncidenciaAccess::isTecnico(auth()->user())))
                         ->action(function (OrdenTrabajo $record) {
                             $record->update([
                                 'acuse_recibo_at'  => now(),
@@ -271,10 +275,13 @@ class OrdenesTrabajoRelationManager extends RelationManager
                                 null,
                                 true
                             );
+                            IncidenciaNotificationService::notificarOtAcusada($record, auth()->user());
                             Notification::make()->title('Acuse registrado')->success()->send();
                         }),
-                    Tables\Actions\EditAction::make(),
-                    Tables\Actions\DeleteAction::make(),
+                    Tables\Actions\EditAction::make()
+                        ->visible(fn () => IncidenciaAccess::isSupervisorOrAdmin(auth()->user()) || IncidenciaAccess::canEditarDatos(auth()->user(), $this->getOwnerRecord())),
+                    Tables\Actions\DeleteAction::make()
+                        ->visible(fn () => IncidenciaAccess::isSupervisorOrAdmin(auth()->user())),
                 ])
                     ->icon('heroicon-m-ellipsis-horizontal')
                     ->label('Acciones')

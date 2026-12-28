@@ -58,8 +58,8 @@ class IncidenciasWorkflowStats extends BaseWidget
                     ->descriptionIcon('heroicon-m-check-badge')
                     ->color($tasaSla >= 90 ? 'success' : ($tasaSla >= 75 ? 'warning' : 'danger')),
 
-                Stat::make('Reincidencias / Post-mortem', "{$reincidentes} / {$postmortemPend}")
-                    ->description('Reincidentes · Cerradas sin lección')
+                Stat::make('Reincidencias / Post-Incidente', "{$reincidentes} / {$postmortemPend}")
+                    ->description('Reincidentes · Cerradas sin análisis')
                     ->descriptionIcon('heroicon-m-light-bulb')
                     ->color($reincidentes > 0 ? 'warning' : 'gray'),
             ];

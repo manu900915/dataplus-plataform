@@ -32,6 +32,7 @@ class ListIncidencias extends ListRecords
                 ->label('Aviso Vía Directa (≤24h)')
                 ->icon('heroicon-o-bolt')
                 ->color('warning')
+                ->visible(fn () => \App\Support\IncidenciaAccess::canCrear())
                 ->modalHeading('Aviso Rápido · Vía Directa del Dueño')
                 ->modalDescription('Registra la incidencia en 30 segundos. El Centro de Gestión tendrá ≤ 24 h para formalizar el ticket y mantener trazabilidad.')
                 ->form([
@@ -81,6 +82,10 @@ class ListIncidencias extends ListRecords
                         ->default(false),
                 ])
                 ->action(function (array $data) {
+                    if (!\App\Support\IncidenciaAccess::canCrear()) {
+                        Notification::make()->title('Permiso denegado')->danger()->send();
+                        return;
+                    }
                     $inc = Incidencia::create([
                         'canal_entrada'         => 'via_directa_dueno',
                         'origen_incidencia'     => 'dueno',
@@ -110,7 +115,9 @@ class ListIncidencias extends ListRecords
                 ->color('info')
                 ->url(IncidenciaResource::getUrl('kanban')),
 
-            Actions\CreateAction::make()->label('Nuevo Ticket Formal'),
+            Actions\CreateAction::make()
+                ->label('Nuevo Ticket Formal')
+                ->visible(fn () => \App\Support\IncidenciaAccess::canCrear()),
         ];
     }
 
@@ -128,52 +135,54 @@ class ListIncidencias extends ListRecords
 
     public function getTabs(): array
     {
+        $base = fn () => \App\Support\IncidenciaAccess::scopeQueryForUser(Incidencia::query(), auth()->user());
+
         return [
             'todas' => Tab::make('Todas')
-                ->badge(Incidencia::count())
-                ->extraAttributes($this->tooltipAttr('Muestra todas las incidencias registradas en el sistema.')),
+                ->badge($base()->count())
+                ->extraAttributes($this->tooltipAttr('Muestra las incidencias visibles según tu rol.')),
 
             'via_directa' => Tab::make('0. Vía Directa')
-                ->badge(Incidencia::where('estado', 'Registro_Diferido')->count())
+                ->badge($base()->where('estado', 'Registro_Diferido')->count())
                 ->badgeColor('warning')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Registro_Diferido'))
                 ->extraAttributes($this->tooltipAttr('Avisos recibidos directo del dueño, pendientes de formalizar en ≤24 h.')),
 
             'triaje' => Tab::make('1. Triaje CG')
-                ->badge(Incidencia::where('estado', 'Pendiente')->count())
+                ->badge($base()->where('estado', 'Pendiente')->count())
                 ->badgeColor('gray')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Pendiente'))
                 ->extraAttributes($this->tooltipAttr('Tickets recién abiertos pendientes de clasificar y asignar SLA.')),
 
             'distribucion' => Tab::make('2. Distribución / OT')
-                ->badge(Incidencia::where('estado', 'Asignada')->count())
+                ->badge($base()->where('estado', 'Asignada')->count())
                 ->badgeColor('info')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Asignada'))
                 ->extraAttributes($this->tooltipAttr('Tickets asignados con Orden de Trabajo emitida al departamento.')),
 
             'diagnostico' => Tab::make('3. Diagnóstico I+D')
-                ->badge(Incidencia::where('estado', 'En_Diagnostico')->count())
+                ->badge($base()->where('estado', 'En_Diagnostico')->count())
                 ->badgeColor('info')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'En_Diagnostico'))
                 ->extraAttributes($this->tooltipAttr('Incidencias en análisis técnico remoto o pruebas por Soporte I+D.')),
 
             'campo' => Tab::make('4. Campo / Reprog.')
-                ->badge(Incidencia::whereIn('estado', ['En_Progreso', 'En_Espera'])->count())
+                ->badge($base()->whereIn('estado', ['En_Progreso', 'En_Espera'])->count())
                 ->badgeColor('warning')
                 ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['En_Progreso', 'En_Espera']))
                 ->extraAttributes($this->tooltipAttr('Intervenciones en sitio o reprogramadas tras la primera visita.')),
 
             'cierre' => Tab::make('5. VºBº / Cierre')
-                ->badge(Incidencia::whereIn('estado', ['Resuelta', 'Revisada_Supervisor'])->count())
+                ->badge($base()->whereIn('estado', ['Resuelta', 'Revisada_Supervisor'])->count())
                 ->badgeColor('primary')
                 ->modifyQueryUsing(fn (Builder $query) => $query->whereIn('estado', ['Resuelta', 'Revisada_Supervisor']))
                 ->extraAttributes($this->tooltipAttr('Incidencias resueltas pendientes de revisión y cierre comercial.')),
 
-            'postmortem' => Tab::make('6. Cerradas / KB')
-                ->badge(Incidencia::where('estado', 'Cerrada')->count())
+            'postmortem' => Tab::make('6. Cerradas / Post-Incidente')
+                ->badge($base()->where('estado', 'Cerrada')->count())
                 ->badgeColor('success')
                 ->modifyQueryUsing(fn (Builder $query) => $query->where('estado', 'Cerrada'))
-                ->extraAttributes($this->tooltipAttr('Tickets cerrados con costes y lecciones aprendidas documentadas.')),
+                ->extraAttributes($this->tooltipAttr('Tickets cerrados con costes y Análisis Post-Incidente documentado.')),
         ];
     }
 }

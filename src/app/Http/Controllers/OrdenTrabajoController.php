@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\OrdenTrabajo;
+use App\Support\IncidenciaAccess;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Response;
 use Illuminate\View\View;
@@ -40,35 +41,44 @@ class OrdenTrabajoController extends Controller
     }
 
     /**
-     * Descarga la Orden de Trabajo en formato PDF (solo disponible tras acuse de recibo).
+     * Descarga la Orden de Trabajo en formato PDF según el rol:
+     * - Supervisor/Admin: siempre.
+     * - Comercial: solo cuando la incidencia está Cerrada.
+     * - Técnico/Especialista: solo cuando la OT ha sido acusada.
      */
     public function exportarPdf(OrdenTrabajo $ordenTrabajo): Response
     {
+        $ordenTrabajo->loadMissing('incidencia');
+        $user = auth()->user();
+
         abort_unless(
-            $ordenTrabajo->estaAcusada(),
+            IncidenciaAccess::canDescargarOImprimirOt($user, $ordenTrabajo),
             403,
-            'La Orden de Trabajo debe ser acusada por el especialista o departamento antes de descargarla en PDF.'
+            IncidenciaAccess::motivoBloqueoDescargaOt($user, $ordenTrabajo) ?? 'No autorizado.'
         );
 
         return $this->buildPdf($ordenTrabajo)->download($this->safeFilename($ordenTrabajo));
     }
 
     /**
-     * Abre la Orden de Trabajo en PDF inline lista para imprimir (solo disponible tras acuse de recibo).
+     * Abre la Orden de Trabajo en PDF inline lista para imprimir según el rol.
      */
     public function imprimir(OrdenTrabajo $ordenTrabajo): Response
     {
+        $ordenTrabajo->loadMissing('incidencia');
+        $user = auth()->user();
+
         abort_unless(
-            $ordenTrabajo->estaAcusada(),
+            IncidenciaAccess::canDescargarOImprimirOt($user, $ordenTrabajo),
             403,
-            'La Orden de Trabajo debe ser acusada por el especialista o departamento antes de imprimirla.'
+            IncidenciaAccess::motivoBloqueoDescargaOt($user, $ordenTrabajo) ?? 'No autorizado.'
         );
 
         return $this->buildPdf($ordenTrabajo)->stream($this->safeFilename($ordenTrabajo));
     }
 
     /**
-     * Muestra la vista previa HTML de solo lectura de la Orden de Trabajo (disponible antes y después del acuse).
+     * Muestra la vista previa HTML de solo lectura de la Orden de Trabajo.
      */
     public function vistaPrevia(OrdenTrabajo $ordenTrabajo): View
     {
@@ -82,9 +92,15 @@ class OrdenTrabajoController extends Controller
             'creador',
         ]);
 
+        $user = auth()->user();
+        $puedeDescargar = IncidenciaAccess::canDescargarOImprimirOt($user, $ordenTrabajo);
+        $motivoBloqueo = IncidenciaAccess::motivoBloqueoDescargaOt($user, $ordenTrabajo);
+
         return view('ordenes-trabajo.preview', [
             'ot' => $ordenTrabajo,
             'incidencia' => $ordenTrabajo->incidencia,
+            'puedeDescargar' => $puedeDescargar,
+            'motivoBloqueoDescarga' => $motivoBloqueo,
         ]);
     }
 }

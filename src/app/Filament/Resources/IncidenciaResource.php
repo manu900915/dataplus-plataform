@@ -10,6 +10,8 @@ use App\Models\Incidencia;
 use App\Models\OrdenTrabajo;
 use App\Models\Servicio;
 use App\Models\User;
+use App\Services\IncidenciaNotificationService;
+use App\Support\IncidenciaAccess;
 use Filament\Forms;
 use Filament\Forms\Form;
 use Filament\Forms\Get;
@@ -32,7 +34,13 @@ class IncidenciaResource extends Resource
 
     public static function getEloquentQuery(): Builder
     {
-        return parent::getEloquentQuery()->with(['ordenesTrabajo']);
+        $query = parent::getEloquentQuery()->with(['ordenesTrabajo', 'documentos']);
+        return IncidenciaAccess::scopeQueryForUser($query, auth()->user());
+    }
+
+    public static function canCreate(): bool
+    {
+        return IncidenciaAccess::canCrear(auth()->user());
     }
 
     /**
@@ -57,30 +65,12 @@ class IncidenciaResource extends Resource
     }
 
     /**
-     * Solo los roles Supervisor, Comercial o Administrador (o permiso explícito)
-     * tienen privilegio para cambiar el estado de una incidencia.
+     * Solo Supervisor o Administrador tienen control total sobre todos los cambios de estado.
+     * (Comercial y Técnico tienen transiciones acotadas validadas en IncidenciaAccess::canCambiarEstado.)
      */
     public static function canCambiarEstado(?User $user = null): bool
     {
-        $user = $user ?? auth()->user();
-        if (!$user) {
-            return false;
-        }
-
-        if ($user->can('administrar') || $user->can('cambiar_estado_incidencia')) {
-            return true;
-        }
-
-        $rolesAutorizados = ['supervisor', 'comercial', 'admin', 'administrador', 'superadmin', 'super_admin'];
-        $userRoles = $user->getRoleNames()->map(fn ($r) => mb_strtolower((string) $r))->all();
-
-        foreach ($userRoles as $role) {
-            if (in_array($role, $rolesAutorizados, true)) {
-                return true;
-            }
-        }
-
-        return false;
+        return IncidenciaAccess::isSupervisorOrAdmin($user ?? auth()->user());
     }
 
     public static function getNavigationBadge(): ?string
@@ -236,6 +226,7 @@ class IncidenciaResource extends Resource
                         // ─── TRAMO 0 & 1: Entrada, Vía Directa y Triaje (Centro de Gestión) ───
                         Forms\Components\Tabs\Tab::make('0–1 · Entrada y Triaje')
                             ->icon('heroicon-o-inbox-arrow-down')
+                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record))
                             ->schema([
                                 Forms\Components\Section::make('Canal de Entrada y Regla de Vía Directa')
                                     ->description('Regla de oro: el ticket formal siempre lo abre el Centro de Gestión. La vía directa del dueño se formaliza en ≤ 24 h.')
@@ -517,6 +508,7 @@ class IncidenciaResource extends Resource
                         // ─── TRAMO 2: Distribución y Tiempos SLA ───
                         Forms\Components\Tabs\Tab::make('2 · Distribución y SLA')
                             ->icon('heroicon-o-paper-airplane')
+                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record))
                             ->schema([
                                 Forms\Components\Section::make('Asignación y Control de SLA')
                                     ->columns(3)
@@ -576,6 +568,7 @@ class IncidenciaResource extends Resource
                         // ─── TRAMO 3: Diagnóstico (Soporte I+D) ───
                         Forms\Components\Tabs\Tab::make('3 · Diagnóstico I+D')
                             ->icon('heroicon-o-cpu-chip')
+                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record))
                             ->schema([
                                 Forms\Components\Section::make('Informe de Diagnóstico Técnico (Soporte I+D)')
                                     ->description('Documenta el síntoma reproducido, pruebas/logs, causa preliminar y propuesta de solución.')
@@ -616,6 +609,7 @@ class IncidenciaResource extends Resource
                         // ─── TRAMO 4: Intervención en Campo ───
                         Forms\Components\Tabs\Tab::make('4 · Campo e Intervención')
                             ->icon('heroicon-o-wrench-screwdriver')
+                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record))
                             ->schema([
                                 Forms\Components\Section::make('Checklist de Intervención')
                                     ->schema([
@@ -816,21 +810,22 @@ class IncidenciaResource extends Resource
                                     ]),
                             ]),
 
-                        // ─── TRAMO 6: Post-mortem y Mejora Continua ───
-                        Forms\Components\Tabs\Tab::make('6 · Post-mortem y KB')
+                        // ─── TRAMO 6: Análisis Post-Incidente y Mejora Continua ───
+                        Forms\Components\Tabs\Tab::make('6 · Análisis Post-Incidente y KB')
                             ->icon('heroicon-o-light-bulb')
+                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canAgregarAnalisisPostIncidente(auth()->user(), $record))
                             ->schema([
-                                Forms\Components\Section::make('Ficha de Lección Aprendida y Base de Conocimiento')
+                                Forms\Components\Section::make('Análisis Post-Incidente y Base de Conocimiento')
                                     ->columns(2)
                                     ->schema([
                                         Forms\Components\Toggle::make('postmortem_completado')
-                                            ->label('Post-mortem completado'),
+                                            ->label('Análisis Post-Incidente completado'),
 
                                         Forms\Components\Toggle::make('es_reincidente')
                                             ->label('¿Es incidencia reincidente?'),
 
                                         Forms\Components\Textarea::make('leccion_aprendida')
-                                            ->label('Lección Aprendida')
+                                            ->label('Lección Aprendida / Conclusiones')
                                             ->rows(3),
 
                                         Forms\Components\Textarea::make('accion_correctiva')
@@ -838,7 +833,7 @@ class IncidenciaResource extends Resource
                                             ->rows(3),
 
                                         Forms\Components\Select::make('postmortem_responsable_id')
-                                            ->label('Responsable Post-mortem')
+                                            ->label('Responsable del análisis')
                                             ->relationship('postmortemResponsable', 'name')
                                             ->searchable()
                                             ->preload(),
@@ -1033,12 +1028,44 @@ class IncidenciaResource extends Resource
             ])
             ->actions([
                 Tables\Actions\ActionGroup::make([
+                    // ─── Acción para Técnico / Especialista: Tomar incidencia disponible ───
+                    Tables\Actions\Action::make('tomar_incidencia')
+                        ->label('Tomar incidencia')
+                        ->icon('heroicon-m-hand-raised')
+                        ->color('primary')
+                        ->visible(fn (Incidencia $record) => IncidenciaAccess::canTomar(auth()->user(), $record))
+                        ->requiresConfirmation()
+                        ->modalHeading('Tomar Incidencia')
+                        ->modalDescription('Quedarás asignado como responsable y se notificará al equipo supervisor y comercial.')
+                        ->action(function (Incidencia $record) {
+                            $user = auth()->user();
+                            if (!$user || !IncidenciaAccess::canTomar($user, $record)) {
+                                Notification::make()->title('No puedes tomar esta incidencia')->danger()->send();
+                                return;
+                            }
+                            $record->update([
+                                'tecnico_id' => $user->id,
+                                'fecha_asignacion' => $record->fecha_asignacion ?: now(),
+                                'estado' => $record->estado === 'Pendiente' ? 'Asignada' : $record->estado,
+                            ]);
+                            $record->registrarDocumento(
+                                2,
+                                'acuse_recibo',
+                                "Incidencia tomada por {$user->name}",
+                                "El especialista {$user->name} aceptó la incidencia {$record->codigo}.",
+                                null,
+                                false
+                            );
+                            IncidenciaNotificationService::notificarIncidenciaTomada($record, $user);
+                            Notification::make()->title("Tomaste {$record->codigo}")->success()->send();
+                        }),
+
                     // ─── Tramo 0 → 1: Formalizar Vía Directa en Centro de Gestión ───
                     Tables\Actions\Action::make('formalizar_cg')
                         ->label('Formalizar CG')
                     ->icon('heroicon-m-inbox-arrow-down')
                     ->color('warning')
-                    ->visible(fn (Incidencia $record) => $record->estado === 'Registro_Diferido')
+                    ->visible(fn (Incidencia $record) => $record->estado === 'Registro_Diferido' && IncidenciaAccess::canCrear(auth()->user()))
                     ->form([
                         Forms\Components\Select::make('prioridad')
                             ->label('Criticidad / SLA')
@@ -1058,6 +1085,10 @@ class IncidenciaResource extends Resource
                             ->default(fn (Incidencia $record) => (bool) $record->es_retroactiva),
                     ])
                     ->action(function (Incidencia $record, array $data) {
+                        if (!IncidenciaAccess::canCrear(auth()->user())) {
+                            Notification::make()->title('Permiso denegado')->danger()->send();
+                            return;
+                        }
                         $horas = Incidencia::slaHorasPorPrioridad($data['prioridad']);
                         $record->update([
                             'estado'                      => 'Pendiente',
@@ -1091,7 +1122,7 @@ class IncidenciaResource extends Resource
                     ->label('Emitir OT')
                     ->icon('heroicon-m-paper-airplane')
                     ->color('info')
-                    ->visible(fn (Incidencia $record) => in_array($record->estado, ['Pendiente', 'Asignada'], true))
+                    ->visible(fn (Incidencia $record) => in_array($record->estado, ['Pendiente', 'Asignada'], true) && IncidenciaAccess::canAsignar(auth()->user(), $record))
                     ->form([
                         Forms\Components\Select::make('departamento_destino')
                             ->label('Departamento Destino')
@@ -1124,6 +1155,10 @@ class IncidenciaResource extends Resource
                             ->rows(2),
                     ])
                     ->action(function (Incidencia $record, array $data) {
+                        if (!IncidenciaAccess::canAsignar(auth()->user(), $record)) {
+                            Notification::make()->title('Permiso denegado')->danger()->send();
+                            return;
+                        }
                         $tipoOt = $record->es_retroactiva
                             ? 'retroactiva'
                             : ($data['departamento_destino'] === 'Soporte_ID' ? 'diagnostico' : 'campo');
@@ -1161,9 +1196,15 @@ class IncidenciaResource extends Resource
                             true
                         );
 
+                        $tecnico = User::find($data['tecnico_id']);
+                        if ($tecnico) {
+                            IncidenciaNotificationService::notificarIncidenciaAsignada($record, $tecnico, auth()->user());
+                        }
+                        IncidenciaNotificationService::notificarOtEmitida($ot, auth()->user());
+
                         Notification::make()
                             ->title("OT {$ot->numero_ot} emitida")
-                            ->body("Incidencia {$record->codigo} distribuida correctamente.")
+                            ->body("Incidencia {$record->codigo} distribuida y notificada correctamente.")
                             ->success()
                             ->send();
                     }),
@@ -1184,9 +1225,12 @@ class IncidenciaResource extends Resource
                     ->label('Descargar OT (PDF)')
                     ->icon('heroicon-m-arrow-down-tray')
                     ->color('success')
-                    ->visible(fn (Incidencia $record) => $record->ordenesTrabajo->contains(fn ($ot) => $ot->estaAcusada()))
+                    ->visible(function (Incidencia $record) {
+                        $ot = $record->ordenesTrabajo->sortByDesc('id')->first();
+                        return $ot && IncidenciaAccess::canDescargarOImprimirOt(auth()->user(), $ot);
+                    })
                     ->url(function (Incidencia $record) {
-                        $ot = $record->ordenesTrabajo->filter(fn ($o) => $o->estaAcusada())->sortByDesc('id')->first();
+                        $ot = $record->ordenesTrabajo->sortByDesc('id')->first();
                         return $ot ? route('ordenes-trabajo.pdf', $ot) : null;
                     })
                     ->openUrlInNewTab(),
@@ -1195,9 +1239,12 @@ class IncidenciaResource extends Resource
                     ->label('Imprimir OT')
                     ->icon('heroicon-m-printer')
                     ->color('gray')
-                    ->visible(fn (Incidencia $record) => $record->ordenesTrabajo->contains(fn ($ot) => $ot->estaAcusada()))
+                    ->visible(function (Incidencia $record) {
+                        $ot = $record->ordenesTrabajo->sortByDesc('id')->first();
+                        return $ot && IncidenciaAccess::canDescargarOImprimirOt(auth()->user(), $ot);
+                    })
                     ->url(function (Incidencia $record) {
-                        $ot = $record->ordenesTrabajo->filter(fn ($o) => $o->estaAcusada())->sortByDesc('id')->first();
+                        $ot = $record->ordenesTrabajo->sortByDesc('id')->first();
                         return $ot ? route('ordenes-trabajo.imprimir', $ot) : null;
                     })
                     ->openUrlInNewTab(),
@@ -1207,7 +1254,9 @@ class IncidenciaResource extends Resource
                     ->label('Diagnóstico I+D')
                     ->icon('heroicon-m-cpu-chip')
                     ->color('info')
-                    ->visible(fn (Incidencia $record) => in_array($record->estado, ['Asignada', 'En_Diagnostico'], true))
+                    ->visible(fn (Incidencia $record) => in_array($record->estado, ['Asignada', 'En_Diagnostico'], true)
+                        && IncidenciaAccess::canEditarDatos(auth()->user(), $record)
+                        && (IncidenciaAccess::isTecnico(auth()->user()) || IncidenciaAccess::isSupervisorOrAdmin(auth()->user())))
                     ->form([
                         Forms\Components\Textarea::make('diagnostico')
                             ->label('Informe de Diagnóstico')
@@ -1225,6 +1274,10 @@ class IncidenciaResource extends Resource
                             ->default(true),
                     ])
                     ->action(function (Incidencia $record, array $data) {
+                        if (!IncidenciaAccess::canEditarDatos(auth()->user(), $record) || IncidenciaAccess::isComercial(auth()->user())) {
+                            Notification::make()->title('Permiso denegado')->danger()->send();
+                            return;
+                        }
                         $requiereCampo = (bool) ($data['requiere_visita_campo'] ?? false);
                         $record->update([
                             'diagnostico'              => $data['diagnostico'],
@@ -1260,6 +1313,7 @@ class IncidenciaResource extends Resource
                                 'telefono_sitio'       => $record->telefono_local,
                             ]);
                             $record->registrarDocumento(3, 'ot', "OT derivada a campo {$ot->numero_ot}", $ot->alcance, null, true);
+                            IncidenciaNotificationService::notificarOtEmitida($ot, auth()->user());
                         }
 
                         Notification::make()->title('Diagnóstico I+D registrado')->success()->send();
@@ -1270,7 +1324,9 @@ class IncidenciaResource extends Resource
                     ->label('Reprogramar')
                     ->icon('heroicon-m-arrow-path')
                     ->color('warning')
-                    ->visible(fn (Incidencia $record) => in_array($record->estado, ['Asignada', 'En_Progreso', 'En_Espera'], true))
+                    ->visible(fn (Incidencia $record) => in_array($record->estado, ['Asignada', 'En_Progreso', 'En_Espera'], true)
+                        && IncidenciaAccess::canEditarDatos(auth()->user(), $record)
+                        && (IncidenciaAccess::isTecnico(auth()->user()) || IncidenciaAccess::isSupervisorOrAdmin(auth()->user())))
                     ->form([
                         Forms\Components\Textarea::make('causa_raiz_parcial')
                             ->label('Informe de Causa Raíz Parcial (qué se descartó)')
@@ -1286,6 +1342,10 @@ class IncidenciaResource extends Resource
                             ->rows(2),
                     ])
                     ->action(function (Incidencia $record, array $data) {
+                        if (!IncidenciaAccess::canEditarDatos(auth()->user(), $record) || IncidenciaAccess::isComercial(auth()->user())) {
+                            Notification::make()->title('Permiso denegado')->danger()->send();
+                            return;
+                        }
                         $ot = OrdenTrabajo::create([
                             'incidencia_id'         => $record->id,
                             'tipo_ot'               => 'reprogramacion',
@@ -1315,6 +1375,8 @@ class IncidenciaResource extends Resource
                             true
                         );
 
+                        IncidenciaNotificationService::notificarOtEmitida($ot, auth()->user());
+
                         Notification::make()
                             ->title('Reprogramada con nueva OT')
                             ->body("Se generó {$ot->numero_ot} para la siguiente visita.")
@@ -1327,7 +1389,9 @@ class IncidenciaResource extends Resource
                     ->label('Culminar')
                     ->icon('heroicon-m-check-circle')
                     ->color('primary')
-                    ->visible(fn (Incidencia $record) => in_array($record->estado, ['Asignada', 'En_Progreso', 'En_Espera'], true))
+                    ->visible(fn (Incidencia $record) => in_array($record->estado, ['Asignada', 'En_Progreso', 'En_Espera'], true)
+                        && IncidenciaAccess::canEditarDatos(auth()->user(), $record)
+                        && (IncidenciaAccess::isTecnico(auth()->user()) || IncidenciaAccess::isSupervisorOrAdmin(auth()->user())))
                     ->form([
                         Forms\Components\DateTimePicker::make('fecha_resolucion')
                             ->label('Fecha y Hora Real de Resolución')
@@ -1358,6 +1422,10 @@ class IncidenciaResource extends Resource
                             ->rows(2),
                     ])
                     ->action(function (Incidencia $record, array $data) {
+                        if (!IncidenciaAccess::canEditarDatos(auth()->user(), $record) || IncidenciaAccess::isComercial(auth()->user())) {
+                            Notification::make()->title('Permiso denegado')->danger()->send();
+                            return;
+                        }
                         $record->update([
                             'estado'                  => 'Resuelta',
                             'causa_raiz_definitiva'   => $data['causa_raiz_definitiva'],
@@ -1427,7 +1495,7 @@ class IncidenciaResource extends Resource
                     ->label('VºBº')
                     ->icon('heroicon-m-shield-check')
                     ->color('success')
-                    ->visible(fn (Incidencia $record) => $record->estado === 'Resuelta' && static::canCambiarEstado())
+                    ->visible(fn (Incidencia $record) => $record->estado === 'Resuelta' && IncidenciaAccess::isSupervisorOrAdmin(auth()->user()))
                     ->form([
                         Forms\Components\Textarea::make('notas_supervisor')
                             ->label('Dictamen Técnico y Validación de Gastos')
@@ -1435,7 +1503,7 @@ class IncidenciaResource extends Resource
                             ->rows(2),
                     ])
                     ->action(function (Incidencia $record, array $data) {
-                        if (!static::canCambiarEstado()) {
+                        if (!IncidenciaAccess::isSupervisorOrAdmin(auth()->user())) {
                             Notification::make()->title('Permiso denegado')->danger()->send();
                             return;
                         }
@@ -1451,10 +1519,10 @@ class IncidenciaResource extends Resource
 
                 // ─── Tramo 5: Cierre Comercial + Confirmación Cliente ───
                 Tables\Actions\Action::make('cierre_comercial')
-                    ->label('Cerrar')
+                    ->label('Validar Cierre')
                     ->icon('heroicon-m-document-check')
                     ->color('success')
-                    ->visible(fn (Incidencia $record) => $record->estado === 'Revisada_Supervisor' && static::canCambiarEstado())
+                    ->visible(fn (Incidencia $record) => IncidenciaAccess::canValidarCierre(auth()->user(), $record))
                     ->form([
                         Forms\Components\Toggle::make('conformidad_cliente')
                             ->label('¿Cliente conforme con el servicio?')
@@ -1474,6 +1542,10 @@ class IncidenciaResource extends Resource
                             ->rows(2),
                     ])
                     ->action(function (Incidencia $record, array $data) {
+                        if (!IncidenciaAccess::canValidarCierre(auth()->user(), $record)) {
+                            Notification::make()->title('Permiso denegado')->danger()->send();
+                            return;
+                        }
                         $record->update([
                             'estado'                         => 'Cerrada',
                             'cerrado_por'                    => auth()->id(),
@@ -1496,14 +1568,14 @@ class IncidenciaResource extends Resource
                         Notification::make()->title('Incidencia Cerrada')->success()->send();
                     }),
 
-                // ─── Tramo 6: Post-mortem y Lección Aprendida ───
+                // ─── Tramo 6: Análisis Post-Incidente y Lección Aprendida ───
                 Tables\Actions\Action::make('postmortem')
-                    ->label('Post-mortem')
+                    ->label('Análisis Post-Incidente')
                     ->icon('heroicon-m-light-bulb')
                     ->color('gray')
-                    ->visible(fn (Incidencia $record) => $record->estado === 'Cerrada' && !$record->postmortem_completado)
+                    ->visible(fn (Incidencia $record) => IncidenciaAccess::canAgregarAnalisisPostIncidente(auth()->user(), $record) && !$record->postmortem_completado)
                     ->form([
-                        Forms\Components\Textarea::make('leccion_aprendida')->label('Ficha de Lección Aprendida')->required()->rows(2),
+                        Forms\Components\Textarea::make('leccion_aprendida')->label('Conclusiones / Lección Aprendida')->required()->rows(2),
                         Forms\Components\Textarea::make('accion_correctiva')->label('Acción Correctiva')->rows(2),
                         Forms\Components\Toggle::make('es_reincidente')->label('¿Incidencia reincidente?'),
                         Forms\Components\Toggle::make('actualizo_base_conocimiento')->label('¿Actualizó Base de Conocimiento (KB)?'),
@@ -1511,6 +1583,10 @@ class IncidenciaResource extends Resource
                         Forms\Components\Textarea::make('propuesta_mejora')->label('Propuesta de Mejora')->rows(2),
                     ])
                     ->action(function (Incidencia $record, array $data) {
+                        if (!IncidenciaAccess::canAgregarAnalisisPostIncidente(auth()->user(), $record)) {
+                            Notification::make()->title('Permiso denegado')->danger()->send();
+                            return;
+                        }
                         $record->update([
                             'postmortem_completado'       => true,
                             'postmortem_fecha'            => now(),
@@ -1523,11 +1599,12 @@ class IncidenciaResource extends Resource
                             'propuesta_mejora'            => $data['propuesta_mejora'] ?? null,
                         ]);
 
-                        $record->registrarDocumento(6, 'leccion_aprendida', 'Ficha de Lección Aprendida', $data['leccion_aprendida'], null, false);
-                        Notification::make()->title('Post-mortem registrado')->success()->send();
+                        $record->registrarDocumento(6, 'leccion_aprendida', 'Análisis Post-Incidente', $data['leccion_aprendida'], null, false);
+                        Notification::make()->title('Análisis Post-Incidente registrado')->success()->send();
                     }),
 
-                    Tables\Actions\EditAction::make(),
+                    Tables\Actions\EditAction::make()
+                        ->label(fn (Incidencia $record) => IncidenciaAccess::canEditarDatos(auth()->user(), $record) ? 'Editar' : 'Ver / Revisar'),
                 ])
                     ->icon('heroicon-m-ellipsis-horizontal')
                     ->label('Acciones')
@@ -1536,7 +1613,8 @@ class IncidenciaResource extends Resource
             ])
             ->bulkActions([
                 Tables\Actions\BulkActionGroup::make([
-                    Tables\Actions\DeleteBulkAction::make(),
+                    Tables\Actions\DeleteBulkAction::make()
+                        ->visible(fn () => IncidenciaAccess::isSupervisorOrAdmin(auth()->user())),
                 ]),
             ]);
     }

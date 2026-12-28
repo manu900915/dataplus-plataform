@@ -32,6 +32,8 @@ class AdminPanelProvider extends PanelProvider
             ->path('admin')
             ->login()
             ->profile(EditProfile::class)
+            ->databaseNotifications()
+            ->databaseNotificationsPolling('15s')
             ->brandLogo(fn () => view('filament.components.brand-logo'))
             ->brandName('Dataplus S.R.L.')
             ->brandLogoHeight('2.5rem')

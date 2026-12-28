@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\IncidenciaResource\RelationManagers;
 
 use App\Models\IncidenciaDocumento;
+use App\Support\IncidenciaAccess;
 use Filament\Forms;
 use Filament\Forms\Form;
 use Filament\Resources\RelationManagers\RelationManager;
@@ -29,7 +30,7 @@ class DocumentosRelationManager extends RelationManager
                         3 => '3 · Diagnóstico (Soporte I+D)',
                         4 => '4 · Intervención en Campo',
                         5 => '5 · Cierre',
-                        6 => '6 · Post-mortem y Mejora',
+                        6 => '6 · Análisis Post-Incidente y Mejora',
                     ])
                     ->default(1)
                     ->required()
@@ -111,11 +112,15 @@ class DocumentosRelationManager extends RelationManager
             ])
             ->defaultSort('tramo', 'asc')
             ->headerActions([
-                Tables\Actions\CreateAction::make()->label('Adjuntar Documento'),
+                Tables\Actions\CreateAction::make()
+                    ->label('Adjuntar Documento')
+                    ->visible(fn () => IncidenciaAccess::canGestionarDocumentos(auth()->user(), $this->getOwnerRecord())),
             ])
             ->actions([
-                Tables\Actions\EditAction::make(),
-                Tables\Actions\DeleteAction::make(),
+                Tables\Actions\EditAction::make()
+                    ->visible(fn () => IncidenciaAccess::canGestionarDocumentos(auth()->user(), $this->getOwnerRecord())),
+                Tables\Actions\DeleteAction::make()
+                    ->visible(fn () => IncidenciaAccess::isSupervisorOrAdmin(auth()->user())),
             ]);
     }
 }

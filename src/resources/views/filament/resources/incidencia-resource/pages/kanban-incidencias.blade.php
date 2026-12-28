@@ -255,6 +255,7 @@
     @php
         $columns = $this->getColumns();
         $puedeCambiarEstado = $this->puedeCambiarEstado;
+        $rolClave = $this->rolClave;
         $estadoOptions = $this->getEstadosOptions();
     @endphp
 
@@ -309,13 +310,21 @@
                 </label>
             </div>
 
-            @if($puedeCambiarEstado)
+            @if($rolClave === 'supervisor')
                 <span class="dp-ikb-role-pill dp-ikb-role-ok">
-                    ✓ Privilegio activo: puedes arrastrar o cambiar estados
+                    ✓ Supervisor · Control total sobre incidencias y documentos
+                </span>
+            @elseif($rolClave === 'comercial')
+                <span class="dp-ikb-role-pill dp-ikb-role-lock">
+                    Comercial · Alta, revisión, cierre y descarga al cerrar
+                </span>
+            @elseif($rolClave === 'tecnico')
+                <span class="dp-ikb-role-pill dp-ikb-role-ok">
+                    Técnico · Toma incidencias, ejecuta y culmina
                 </span>
             @else
                 <span class="dp-ikb-role-pill dp-ikb-role-lock">
-                    🔒 Solo lectura · Supervisor, Comercial o Admin cambian estados
+                    🔒 Solo lectura
                 </span>
             @endif
         </div>
@@ -358,10 +367,9 @@
                                 $ultimaOt = $inc->ordenesTrabajo
                                     ->sortByDesc('id')
                                     ->first();
-                                $otAcusada = $inc->ordenesTrabajo
-                                    ->filter(fn ($o) => $o->estaAcusada())
-                                    ->sortByDesc('id')
-                                    ->first();
+                                $puedeDescargarOt = $ultimaOt
+                                    && \App\Support\IncidenciaAccess::canDescargarOImprimirOt(auth()->user(), $ultimaOt);
+                                $puedeTomar = \App\Support\IncidenciaAccess::canTomar(auth()->user(), $inc);
                                 $slaVencido = $inc->fecha_limite
                                     && $inc->fecha_limite->isPast()
                                     && !in_array($inc->estado, ['Resuelta', 'Revisada_Supervisor', 'Cerrada', 'Cancelada'], true);
@@ -415,8 +423,18 @@
                                         href="{{ \App\Filament\Resources\IncidenciaResource::getUrl('edit', ['record' => $inc]) }}"
                                         class="dp-ikb-link"
                                     >
-                                        Editar
+                                        {{ \App\Support\IncidenciaAccess::canEditarDatos(auth()->user(), $inc) ? 'Editar' : 'Revisar' }}
                                     </a>
+                                    @if($puedeTomar)
+                                        <button
+                                            type="button"
+                                            wire:click="tomarIncidencia({{ $inc->id }})"
+                                            class="dp-ikb-link"
+                                            style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.14);cursor:pointer;"
+                                        >
+                                            Tomar
+                                        </button>
+                                    @endif
                                     @if($ultimaOt)
                                         <a
                                             href="{{ route('ordenes-trabajo.preview', $ultimaOt) }}"
@@ -427,16 +445,16 @@
                                             Ver OT
                                         </a>
                                     @endif
-                                    @if($otAcusada)
+                                    @if($puedeDescargarOt)
                                         <a
-                                            href="{{ route('ordenes-trabajo.pdf', $otAcusada) }}"
+                                            href="{{ route('ordenes-trabajo.pdf', $ultimaOt) }}"
                                             target="_blank"
                                             class="dp-ikb-link dp-ikb-link-pdf"
                                         >
                                             PDF OT
                                         </a>
                                         <a
-                                            href="{{ route('ordenes-trabajo.imprimir', $otAcusada) }}"
+                                            href="{{ route('ordenes-trabajo.imprimir', $ultimaOt) }}"
                                             target="_blank"
                                             class="dp-ikb-link"
                                         >

@@ -4,6 +4,8 @@ namespace App\Filament\Resources\IncidenciaResource\Pages;
 
 use App\Filament\Resources\IncidenciaResource;
 use App\Models\Incidencia;
+use App\Services\IncidenciaNotificationService;
+use App\Support\IncidenciaAccess;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\Page;
@@ -39,30 +41,67 @@ class KanbanIncidencias extends Page
                 ->label('Nuevo Ticket Formal')
                 ->icon('heroicon-m-plus')
                 ->color('primary')
+                ->visible(fn () => IncidenciaAccess::canCrear(auth()->user()))
                 ->url(IncidenciaResource::getUrl('create')),
         ];
     }
 
     public function getPuedeCambiarEstadoProperty(): bool
     {
-        return IncidenciaResource::canCambiarEstado();
+        return IncidenciaAccess::isSupervisorOrAdmin(auth()->user());
+    }
+
+    public function getRolClaveProperty(): string
+    {
+        return IncidenciaAccess::roleKey(auth()->user());
     }
 
     /**
-     * Cambia el estado de una incidencia desde el tablero Kanban (drag & drop o selector).
-     * Solo Supervisor, Comercial o Administrador tienen privilegio para ejecutarlo.
+     * Permite que un Técnico/Especialista (o Supervisor) tome una incidencia sin asignar y dispara notificación.
      */
-    public function moverIncidencia(int $incidenciaId, string $nuevoEstado): void
+    public function tomarIncidencia(int $incidenciaId): void
     {
-        if (!IncidenciaResource::canCambiarEstado()) {
+        $user = auth()->user();
+        $incidencia = Incidencia::find($incidenciaId);
+
+        if (!$user || !$incidencia || !IncidenciaAccess::canTomar($user, $incidencia)) {
             Notification::make()
-                ->title('Permiso denegado')
-                ->body('Solo los roles Supervisor, Comercial o Administrador pueden cambiar el estado de una incidencia.')
+                ->title('Acción no disponible')
+                ->body('No puedes tomar esta incidencia en este momento.')
                 ->danger()
                 ->send();
             return;
         }
 
+        $incidencia->update([
+            'tecnico_id' => $user->id,
+            'fecha_asignacion' => $incidencia->fecha_asignacion ?: now(),
+            'estado' => $incidencia->estado === 'Pendiente' ? 'Asignada' : $incidencia->estado,
+        ]);
+
+        $incidencia->registrarDocumento(
+            2,
+            'acuse_recibo',
+            "Incidencia tomada por {$user->name}",
+            "El especialista {$user->name} aceptó la incidencia {$incidencia->codigo} desde el Kanban.",
+            null,
+            false
+        );
+
+        IncidenciaNotificationService::notificarIncidenciaTomada($incidencia, $user);
+
+        Notification::make()
+            ->title("Tomaste {$incidencia->codigo}")
+            ->body('Se notificó al supervisor y al creador.')
+            ->success()
+            ->send();
+    }
+
+    /**
+     * Cambia el estado de una incidencia desde el tablero Kanban validando el privilegio según el rol.
+     */
+    public function moverIncidencia(int $incidenciaId, string $nuevoEstado): void
+    {
         if (!array_key_exists($nuevoEstado, Incidencia::ESTADO_LABELS)) {
             Notification::make()
                 ->title('Estado inválido')
@@ -72,8 +111,17 @@ class KanbanIncidencias extends Page
             return;
         }
 
-        $incidencia = Incidencia::find($incidenciaId);
+        $incidencia = Incidencia::with('ordenesTrabajo')->find($incidenciaId);
         if (!$incidencia) {
+            return;
+        }
+
+        if (!IncidenciaAccess::canCambiarEstado(auth()->user(), $incidencia, $nuevoEstado)) {
+            Notification::make()
+                ->title('Permiso denegado')
+                ->body('Tu rol no puede mover esta incidencia a ese estado.')
+                ->danger()
+                ->send();
             return;
         }
 
@@ -100,6 +148,7 @@ class KanbanIncidencias extends Page
         }
         if ($nuevoEstado === 'Cerrada' && !$incidencia->fecha_cierre) {
             $updates['fecha_cierre'] = now();
+            $updates['cerrado_por'] = auth()->id();
         }
 
         $incidencia->update($updates);
@@ -128,6 +177,8 @@ class KanbanIncidencias extends Page
     {
         $query = Incidencia::query()
             ->with(['cliente', 'ubicacion', 'tecnico', 'ordenesTrabajo', 'documentos']);
+
+        $query = IncidenciaAccess::scopeQueryForUser($query, auth()->user());
 
         $term = trim($this->busqueda);
         if ($term !== '') {

@@ -34,7 +34,7 @@ class Incidencia extends Model
         'En_Espera'           => '4. Escalamiento / Reprogramada',
         'Resuelta'            => '5. Culminada (Por Revisar)',
         'Revisada_Supervisor' => '5. VºBº Supervisor (Por Cerrar)',
-        'Cerrada'             => '6. Cerrada / Post-mortem',
+        'Cerrada'             => '6. Cerrada / Análisis Post-Incidente',
         'Cancelada'           => 'Cancelada',
     ];
 
@@ -315,6 +315,28 @@ class Incidencia extends Model
             'obligatorio' => $obligatorio,
             'creado_por' => auth()->id(),
         ]);
+    }
+
+    public function fueAceptadaPorTecnico(): bool
+    {
+        if (!empty($this->tecnico_id)) {
+            return true;
+        }
+
+        if (in_array($this->estado, ['Asignada', 'En_Diagnostico', 'En_Progreso', 'En_Espera', 'Resuelta', 'Revisada_Supervisor', 'Cerrada', 'Cancelada'], true)) {
+            return true;
+        }
+
+        if ($this->relationLoaded('ordenesTrabajo')) {
+            return $this->ordenesTrabajo->contains(fn (OrdenTrabajo $ot) => $ot->estaAcusada());
+        }
+
+        return $this->ordenesTrabajo()
+            ->where(function ($q) {
+                $q->whereNotNull('acuse_recibo_at')
+                    ->orWhereIn('estado_ot', ['acusada', 'en_ejecucion', 'completada', 'reprogramada']);
+            })
+            ->exists();
     }
 
     public function getTramoActualAttribute(): int

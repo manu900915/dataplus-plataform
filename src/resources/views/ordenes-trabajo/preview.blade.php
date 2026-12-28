@@ -1,5 +1,8 @@
 @php
     $acusada = $ot->estaAcusada();
+    $puedeDescargar = isset($puedeDescargar) ? (bool) $puedeDescargar : \App\Support\IncidenciaAccess::canDescargarOImprimirOt(auth()->user(), $ot);
+    $motivoBloqueoDescarga = $motivoBloqueoDescarga ?? \App\Support\IncidenciaAccess::motivoBloqueoDescargaOt(auth()->user(), $ot);
+    $watermarkTexto = !$acusada ? 'VISTA PREVIA · SIN ACUSE' : 'SOLO LECTURA · SIN CIERRE';
 
     $logoPath = public_path('images/logo-dataplus.png');
     $logoBase64 = file_exists($logoPath) ? base64_encode(file_get_contents($logoPath)) : null;
@@ -253,7 +256,7 @@
 
         .no-print-msg { display: none; }
         @media print {
-            @if(!$acusada)
+            @if(!$puedeDescargar)
                 .sheet, .topbar { display: none !important; }
                 body { background: #fff; color: #000; padding: 40px; }
                 .no-print-msg { display: block !important; font-size: 16px; text-align: center; font-weight: bold; }
@@ -268,23 +271,23 @@
 </head>
 <body>
     <div class="no-print-msg">
-        Esta Orden de Trabajo ({{ $ot->numero_ot }}) aún no ha sido acusada por el especialista o departamento. No se permite imprimir ni descargar en PDF.
+        {{ $motivoBloqueoDescarga ?: "No tienes permiso para imprimir ni descargar esta Orden de Trabajo ({$ot->numero_ot})." }}
     </div>
 
     {{-- Top Bar --}}
     <div class="topbar">
-        @if($acusada)
-            <div class="banner-ok">✓ OT acusada · Descarga en PDF e impresión habilitadas</div>
+        @if($puedeDescargar)
+            <div class="banner-ok">✓ Descarga en PDF e impresión habilitadas</div>
         @else
-            <div class="banner-warn">👁 Vista Previa (Sin acuse de recibo) · Descargar PDF e Imprimir están bloqueados hasta que el especialista o departamento acuse recibo</div>
+            <div class="banner-warn">👁 Vista Previa · {{ $motivoBloqueoDescarga }}</div>
         @endif
         <div class="tb-actions">
-            @if($acusada)
+            @if($puedeDescargar)
                 <a href="{{ route('ordenes-trabajo.pdf', $ot) }}" class="btn btn-pdf">⬇ Descargar PDF</a>
                 <a href="{{ route('ordenes-trabajo.imprimir', $ot) }}" target="_blank" class="btn btn-print">🖨 Imprimir OT</a>
             @else
-                <span class="btn btn-disabled" title="Requiere acuse de recibo">🔒 PDF bloqueado</span>
-                <span class="btn btn-disabled" title="Requiere acuse de recibo">🔒 Impresión bloqueada</span>
+                <span class="btn btn-disabled" title="{{ $motivoBloqueoDescarga }}">🔒 PDF bloqueado</span>
+                <span class="btn btn-disabled" title="{{ $motivoBloqueoDescarga }}">🔒 Impresión bloqueada</span>
             @endif
             <button type="button" onclick="window.close()" class="btn btn-close">Cerrar</button>
         </div>
@@ -292,8 +295,8 @@
 
     {{-- HOJA 1 --}}
     <div class="sheet">
-        @if(!$acusada)
-            <div class="watermark">VISTA PREVIA · SIN ACUSE</div>
+        @if(!$puedeDescargar)
+            <div class="watermark">{{ $watermarkTexto }}</div>
         @endif
         <div class="sheet-content">
             <div class="header-row">
@@ -420,8 +423,8 @@
 
     {{-- HOJA 2 --}}
     <div class="sheet">
-        @if(!$acusada)
-            <div class="watermark">VISTA PREVIA · SIN ACUSE</div>
+        @if(!$puedeDescargar)
+            <div class="watermark">{{ $watermarkTexto }}</div>
         @endif
         <div class="sheet-content">
             <div class="p2-head">
