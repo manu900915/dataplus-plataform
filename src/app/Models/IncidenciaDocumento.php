@@ -37,6 +37,7 @@ class IncidenciaDocumento extends Model
         'ot'                       => 'Orden de Trabajo (OT)',
         'paquete_contexto'         => 'Paquete de Contexto',
         'acuse_recibo'             => 'Acuse de Recibo Dpto.',
+        'solicitud_asignacion'     => 'Solicitud de Asignación',
         'informe_diagnostico'      => 'Informe de Diagnóstico (I+D)',
         'propuesta_solucion'       => 'Propuesta de Solución',
         'ot_firmada'               => 'OT Firmada por Cliente',

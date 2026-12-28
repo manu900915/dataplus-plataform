@@ -34,6 +34,7 @@ Route::middleware('api.auth')->group(function () {
     Route::get('/incidencias/{incidencia}', [IncidenciaApiController::class, 'show'])->name('api.incidencias.show');
     Route::patch('/incidencias/{incidencia}', [IncidenciaApiController::class, 'update'])->name('api.incidencias.update');
     Route::patch('/incidencias/{incidencia}/estado', [IncidenciaApiController::class, 'cambiarEstado'])->name('api.incidencias.estado');
+    Route::post('/incidencias/{incidencia}/pedir-asignacion', [IncidenciaApiController::class, 'pedirAsignacion'])->name('api.incidencias.pedir-asignacion');
     Route::post('/incidencias/{incidencia}/tomar', [IncidenciaApiController::class, 'tomar'])->name('api.incidencias.tomar');
 
     // Órdenes de Trabajo (OT)

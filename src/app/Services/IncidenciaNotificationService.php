@@ -89,6 +89,31 @@ class IncidenciaNotificationService
     }
 
     /**
+     * Notifica cuando un técnico o especialista SOLICITA asignación de una incidencia sin asignar.
+     */
+    public static function notificarSolicitudAsignacion(Incidencia $incidencia, User $tecnico): void
+    {
+        $creador = $incidencia->creador ? [$incidencia->creador] : [];
+        $recipients = static::mergeRecipients(
+            static::getSupervisoresYAdmins(),
+            $creador
+        );
+
+        $notification = Notification::make()
+            ->title("Solicitud de asignación: {$incidencia->codigo}")
+            ->body("{$tecnico->name} solicitó que se le asigne la incidencia \"{$incidencia->titulo}\".")
+            ->icon('heroicon-o-hand-raised')
+            ->info()
+            ->actions([
+                NotificationAction::make('asignar')
+                    ->label('Revisar y asignar')
+                    ->url(static::editUrl($incidencia) . '?tab=asignacion'),
+            ]);
+
+        static::dispatchDatabase($recipients, $notification);
+    }
+
+    /**
      * Notifica cuando una incidencia es ASIGNADA a un técnico o especialista.
      */
     public static function notificarIncidenciaAsignada(Incidencia $incidencia, User $tecnico, ?User $asignadoPor = null): void

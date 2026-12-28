@@ -20,7 +20,81 @@ class EditIncidencia extends EditRecord
     protected array $previousConvocados = [];
     protected bool $previousRequiereCampo = false;
     protected ?string $previousEstado = null;
-    protected bool $previousAsignacionCompleta = false;
+    protected bool $previousDiagnosticoCompleto = false;
+    public bool $continuarDespuesDeGuardar = false;
+    public ?string $tabActual = null;
+
+    public function mount(int | string $record): void
+    {
+        $this->tabActual = request()->query('tab', 'entrada');
+        parent::mount($record);
+    }
+
+    public function saveAndContinue(): void
+    {
+        $this->continuarDespuesDeGuardar = true;
+        $this->save();
+    }
+
+    protected function getFormActions(): array
+    {
+        return [
+            Actions\Action::make('save')
+                ->label('Aceptar')
+                ->icon('heroicon-m-check')
+                ->submit('save')
+                ->keyBindings(['mod+s'])
+                ->color('primary'),
+
+            Actions\Action::make('saveAndContinue')
+                ->label('Aceptar y seguir')
+                ->icon('heroicon-m-arrow-right')
+                ->action('saveAndContinue')
+                ->color('info'),
+
+            Actions\Action::make('cancel')
+                ->label('Cancelar')
+                ->icon('heroicon-m-x-mark')
+                ->url(fn () => static::getResource()::getUrl('index'))
+                ->color('gray'),
+        ];
+    }
+
+    protected function siguienteTabDespuesDeGuardar(Incidencia $record): ?string
+    {
+        if (!$record->tieneEntradaCompleta()) {
+            return 'entrada';
+        }
+        if (!$record->tieneAsignacionBaseCompleta()) {
+            return 'asignacion';
+        }
+        if (!$record->tieneDiagnosticoCompleto()) {
+            return 'diagnostico';
+        }
+        if ($record->requiere_visita_campo && in_array($record->estado, ['En_Progreso', 'En_Espera'], true) && !$record->tieneCierreTecnicoCompleto()) {
+            return 'campo';
+        }
+        if ($record->estado !== 'Cerrada') {
+            return 'cierre';
+        }
+
+        return 'post-incidente';
+    }
+
+    protected function getRedirectUrl(): ?string
+    {
+        $record = $this->record;
+        if ($this->continuarDespuesDeGuardar && $record) {
+            $record->refresh();
+            $next = $this->siguienteTabDespuesDeGuardar($record);
+            if ($next) {
+                return static::getResource()::getUrl('edit', ['record' => $record]) . '?tab=' . $next;
+            }
+            return static::getResource()::getUrl('edit', ['record' => $record]) . '?tab=' . ($this->tabActual ?: 'entrada');
+        }
+
+        return static::getResource()::getUrl('index');
+    }
 
     protected function beforeSave(): void
     {
@@ -29,7 +103,7 @@ class EditIncidencia extends EditRecord
         $this->previousConvocados = $rec ? $rec->tecnicos_convocados_ids : [];
         $this->previousRequiereCampo = (bool) ($rec?->requiere_visita_campo ?? false);
         $this->previousEstado = $rec?->estado;
-        $this->previousAsignacionCompleta = $rec ? $rec->tieneAsignacionCompleta() : false;
+        $this->previousDiagnosticoCompleto = $rec ? $rec->tieneDiagnosticoCompleto() : false;
     }
 
     protected function mutateFormDataBeforeSave(array $data): array
@@ -39,6 +113,16 @@ class EditIncidencia extends EditRecord
 
         if ($record && empty(trim((string) ($data['ventana_horaria'] ?? $record->ventana_horaria)))) {
             $data['ventana_horaria'] = '09:00';
+        }
+
+        // Si el responsable asignado es Comercial, bloquear paso a Intervención en Campo
+        $tecnicoFinalId = array_key_exists('tecnico_id', $data) ? $data['tecnico_id'] : $record?->tecnico_id;
+        if (!empty($tecnicoFinalId)) {
+            $tecnicoFinal = User::find($tecnicoFinalId);
+            if ($tecnicoFinal && IncidenciaAccess::isComercial($tecnicoFinal)) {
+                $data['requiere_visita_campo'] = false;
+                $data['tipo_atencion'] = 'remoto';
+            }
         }
 
         // Si se marcó actualización de KB tomando un artículo existente, completar título/procedimiento si vienen vacíos
@@ -111,12 +195,12 @@ class EditIncidencia extends EditRecord
             }
         }
 
-        // Activar OT automáticamente al completar Asignación (remota sin checklist/materiales) o al pasar a Campo
-        $asignacionAhoraCompleta = $record->tieneAsignacionCompleta();
-        $pasoACampo = !$this->previousRequiereCampo && (bool) $record->requiere_visita_campo;
-        $asignacionRecienCompletada = !$this->previousAsignacionCompleta && $asignacionAhoraCompleta;
+        // Activar OT automáticamente al completar Diagnóstico Técnico (remota sin checklist/materiales) o al pasar a Campo
+        $diagnosticoAhoraCompleto = $record->tieneDiagnosticoCompleto();
+        $pasoACampo = !$this->previousRequiereCampo && (bool) $record->requiere_visita_campo && !$record->esAsignadaAComercial();
+        $diagnosticoRecienCompletado = !$this->previousDiagnosticoCompleto && $diagnosticoAhoraCompleto;
 
-        if ($asignacionRecienCompletada && !$record->requiere_visita_campo) {
+        if ($diagnosticoRecienCompletado && !$record->requiere_visita_campo) {
             $tieneOtDiag = $record->ordenesTrabajo()->where('tipo_ot', 'diagnostico')->exists();
             if (!$tieneOtDiag) {
                 $ot = OrdenTrabajo::create([
@@ -133,10 +217,10 @@ class EditIncidencia extends EditRecord
                     'es_retroactiva'       => (bool) $record->es_retroactiva,
                 ]);
                 $record->registrarDocumento(
-                    2,
+                    3,
                     'ot',
                     "Orden de Trabajo {$ot->numero_ot} (Diagnóstico remoto)",
-                    'Activada automáticamente al completar Asignación. Sin checklist ni materiales.',
+                    'Activada automáticamente al completar Diagnóstico Técnico. Sin checklist ni materiales.',
                     null,
                     true
                 );
@@ -147,7 +231,7 @@ class EditIncidencia extends EditRecord
                     ->info()
                     ->send();
             }
-        } elseif (($pasoACampo || ($asignacionRecienCompletada && $record->requiere_visita_campo)) && !in_array($record->estado, ['Cerrada', 'Cancelada'], true)) {
+        } elseif (($pasoACampo || ($diagnosticoRecienCompletado && $record->requiere_visita_campo)) && !in_array($record->estado, ['Cerrada', 'Cancelada'], true)) {
             $tieneOtCampo = $record->ordenesTrabajo()->where('tipo_ot', 'campo')->exists();
             if (!$tieneOtCampo) {
                 $ot = OrdenTrabajo::create([
@@ -202,6 +286,37 @@ class EditIncidencia extends EditRecord
     protected function getHeaderActions(): array
     {
         return [
+            Actions\Action::make('pedir_asignacion')
+                ->label('Pedir asignación')
+                ->icon('heroicon-m-hand-raised')
+                ->color('warning')
+                ->visible(fn () => $this->record !== null && IncidenciaAccess::canPedirAsignacion(auth()->user(), $this->record))
+                ->requiresConfirmation()
+                ->modalHeading('Pedir asignación')
+                ->modalDescription('Se notificará al supervisor y al comercial para que evalúen asignarte esta incidencia.')
+                ->action(function () {
+                    $user = auth()->user();
+                    $record = $this->record;
+                    if (!$user || !$record || !IncidenciaAccess::canPedirAsignacion($user, $record)) {
+                        Notification::make()->title('Acción no disponible')->danger()->send();
+                        return;
+                    }
+                    $record->registrarDocumento(
+                        1,
+                        'solicitud_asignacion',
+                        "Solicitud de asignación de {$user->name}",
+                        "El técnico/especialista {$user->name} solicitó que se le asigne la incidencia {$record->codigo}.",
+                        null,
+                        false
+                    );
+                    IncidenciaNotificationService::notificarSolicitudAsignacion($record, $user);
+                    Notification::make()
+                        ->title('Solicitud enviada')
+                        ->body("Se notificó al supervisor y comercial sobre {$record->codigo}.")
+                        ->success()
+                        ->send();
+                }),
+
             Actions\DeleteAction::make()
                 ->visible(fn () => IncidenciaAccess::isSupervisorOrAdmin(auth()->user())),
         ];

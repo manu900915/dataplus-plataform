@@ -194,7 +194,38 @@ class IncidenciaApiController extends Controller
     }
 
     /**
-     * Permite a un técnico/especialista (o supervisor) tomar una incidencia disponible.
+     * Permite a un técnico/especialista solicitar asignación de una incidencia sin asignar.
+     */
+    public function pedirAsignacion(Request $request, Incidencia $incidencia): JsonResponse
+    {
+        $user = $request->user();
+        $this->authorizeVisibility($user, $incidencia);
+
+        if (!IncidenciaAccess::canPedirAsignacion($user, $incidencia)) {
+            return response()->json([
+                'message' => 'Solo los técnicos o especialistas pueden solicitar asignación de una incidencia Sin Asignar.',
+            ], 403);
+        }
+
+        $incidencia->registrarDocumento(
+            1,
+            'solicitud_asignacion',
+            "Solicitud de asignación de {$user->name}",
+            "El técnico/especialista {$user->name} solicitó que se le asigne la incidencia {$incidencia->codigo} vía API / Móvil.",
+            null,
+            false
+        );
+
+        IncidenciaNotificationService::notificarSolicitudAsignacion($incidencia, $user);
+
+        return response()->json([
+            'message' => "Solicitud de asignación enviada para {$incidencia->codigo}.",
+            'data' => $this->serializeIncidencia($incidencia->fresh(['cliente', 'ubicacion', 'servicio', 'tecnico', 'brigada', 'ordenesTrabajo', 'documentos']), $user),
+        ]);
+    }
+
+    /**
+     * Permite a un supervisor/admin tomar una incidencia disponible.
      */
     public function tomar(Request $request, Incidencia $incidencia): JsonResponse
     {
@@ -203,7 +234,7 @@ class IncidenciaApiController extends Controller
 
         if (!IncidenciaAccess::canTomar($user, $incidencia)) {
             return response()->json([
-                'message' => 'Esta incidencia no está disponible para ser tomada o no tienes permisos para tomarla.',
+                'message' => 'Solo un Supervisor o Administrador puede tomar directamente una incidencia. Los técnicos deben usar pedir-asignacion.',
             ], 403);
         }
 
@@ -333,7 +364,36 @@ class IncidenciaApiController extends Controller
             'fecha_resolucion',
         ];
         $camposCierreSupervisor = ['notas_supervisor'];
-        $camposSolicitarCampo = ['requiere_visita_campo', 'tecnicos_convocados'];
+        $camposEntrada = [
+            'prioridad',
+            'contacto_local',
+            'telefono_local',
+            'direccion_incidencia',
+        ];
+        $camposDiagnostico = [
+            'diagnostico',
+            'diagnostico_pruebas_logs',
+            'diagnostico_causa_preliminar',
+            'propuesta_solucion',
+            'repuestos_sugeridos',
+            'tiempo_estimado_horas',
+            'satisfaccion_remota_estado',
+            'satisfaccion_remota_notas',
+        ];
+        $camposCampo = [
+            'checklist_intervencion',
+            'materiales_usados',
+            'acta_conformidad_estado',
+            'acta_conformidad_firma_nombre',
+            'acta_conformidad_notas',
+            'resuelta_primera_visita',
+            'requiere_segunda_intervencion',
+            'escalada_nivel_3',
+            'nivel_3_departamento',
+            'nivel_3_notas',
+        ];
+        $camposAsignacion = ['tecnico_id', 'tecnicos_convocados', 'brigada_id', 'departamento_asignado'];
+        $camposSolicitarCampo = ['requiere_visita_campo'];
         $camposVentanaHoraria = ['ventana_horaria'];
 
         $keys = array_keys($validated);
@@ -343,6 +403,10 @@ class IncidenciaApiController extends Controller
             $camposCierreComercial,
             $camposCierreTecnico,
             $camposCierreSupervisor,
+            $camposEntrada,
+            $camposDiagnostico,
+            $camposCampo,
+            $camposAsignacion,
             $camposSolicitarCampo,
             $camposVentanaHoraria,
             ['estado', 'horas_centro_gestion', 'horas_soporte_id', 'horas_operaciones']
@@ -356,12 +420,52 @@ class IncidenciaApiController extends Controller
             }
         }
 
+        // Regla global: si el responsable final es Comercial, nunca puede ir a Intervención en Campo
+        $tecnicoFinalId = array_key_exists('tecnico_id', $validated) ? $validated['tecnico_id'] : $incidencia->tecnico_id;
+        $tecnicoFinal = !empty($tecnicoFinalId) ? User::find($tecnicoFinalId) : null;
+        if ($tecnicoFinal && IncidenciaAccess::isComercial($tecnicoFinal)) {
+            if (!empty($validated['requiere_visita_campo'])) {
+                return response()->json([
+                    'message' => 'Una incidencia asignada a Comercial solo puede atenderse por diagnóstico remoto, no como intervención de campo.',
+                ], 422);
+            }
+            $validated['requiere_visita_campo'] = false;
+        }
+
         if (!IncidenciaAccess::isSupervisorOrAdmin($user)) {
             $tocaVentana = array_key_exists('ventana_horaria', $validated)
                 && trim((string) ($validated['ventana_horaria'] ?? '')) !== trim((string) ($incidencia->ventana_horaria ?? ''));
             if ($tocaVentana && !IncidenciaAccess::canEditarVentanaHoraria($user)) {
                 return response()->json([
                     'message' => 'Solo Comercial o Supervisor pueden modificar la ventana horaria.',
+                ], 403);
+            }
+
+            if (!empty(array_intersect($keys, $camposEntrada)) && !IncidenciaAccess::canEditarEntrada($user, $incidencia)) {
+                return response()->json([
+                    'message' => 'No tienes permisos para editar los datos de Entrada de esta incidencia.',
+                ], 403);
+            }
+
+            if (!empty(array_intersect($keys, $camposAsignacion)) && !IncidenciaAccess::canAsignar($user, $incidencia)) {
+                return response()->json([
+                    'message' => 'No tienes permisos para asignar o reasignar responsables en esta incidencia.',
+                ], 403);
+            }
+
+            if (!empty(array_intersect($keys, $camposDiagnostico)) && !IncidenciaAccess::canEditarDiagnostico($user, $incidencia)) {
+                return response()->json([
+                    'message' => IncidenciaAccess::isComercial($user)
+                        ? 'Como Comercial solo puedes visualizar el diagnóstico cuando la incidencia está asignada a un técnico o especialista.'
+                        : 'No tienes permisos para editar el diagnóstico técnico de esta incidencia.',
+                ], 403);
+            }
+
+            if (!empty(array_intersect($keys, $camposCampo)) && !IncidenciaAccess::canEditarCampo($user, $incidencia)) {
+                return response()->json([
+                    'message' => IncidenciaAccess::isComercial($user)
+                        ? 'Como Comercial solo puedes visualizar la intervención en campo.'
+                        : 'No tienes permisos para editar la intervención en campo de esta incidencia.',
                 ], 403);
             }
 
@@ -373,13 +477,13 @@ class IncidenciaApiController extends Controller
 
             if (!empty(array_intersect($keys, $camposAnalisis)) && !IncidenciaAccess::canAgregarAnalisisPostIncidente($user, $incidencia)) {
                 return response()->json([
-                    'message' => 'Solo puedes registrar el Análisis Post-Incidente cuando la incidencia esté Cerrada.',
+                    'message' => 'Solo puedes registrar el Análisis Post-Incidente cuando la incidencia esté Cerrada (Comercial, Supervisor o Técnico involucrado).',
                 ], 403);
             }
 
             if (!empty(array_intersect($keys, $camposSolicitarCampo)) && !IncidenciaAccess::canSolicitarCampo($user, $incidencia)) {
                 return response()->json([
-                    'message' => 'No tienes permisos para derivar a campo o convocar técnicos en esta incidencia.',
+                    'message' => 'No tienes permisos para derivar a campo esta incidencia.',
                 ], 403);
             }
 
@@ -392,7 +496,7 @@ class IncidenciaApiController extends Controller
             $tocaCierreComercial = !empty(array_intersect($keys, $camposCierreComercial));
             if ($tocaCierreComercial && !IncidenciaAccess::canEditarCierreComercial($user, $incidencia)) {
                 return response()->json([
-                    'message' => 'El cierre comercial solo puede ser completado por Comercial (tras el VºBº del Supervisor) o por un Supervisor.',
+                    'message' => 'El cierre comercial solo puede ser completado por Comercial cuando la incidencia esté solucionada o por un Supervisor.',
                 ], 403);
             }
 
@@ -404,19 +508,9 @@ class IncidenciaApiController extends Controller
                 }
             }
 
-            $tocaAsignacion = array_key_exists('tecnico_id', $validated)
-                && (int) ($validated['tecnico_id'] ?? 0) !== (int) ($incidencia->tecnico_id ?? 0);
-            if ($tocaAsignacion && !IncidenciaAccess::canAsignar($user, $incidencia)) {
-                return response()->json([
-                    'message' => 'No tienes permisos para asignar o reasignar técnicos en esta incidencia.',
-                ], 403);
-            }
-
             if (!empty($camposOperativos) && !IncidenciaAccess::canEditarDatos($user, $incidencia)) {
                 return response()->json([
-                    'message' => IncidenciaAccess::isComercial($user)
-                        ? 'Esta incidencia ya fue aceptada por el técnico. Como Comercial solo puedes derivarla a campo, revisar su avance, completar el cierre comercial y registrar el Análisis Post-Incidente.'
-                        : 'No tienes permisos para editar los datos de esta incidencia.',
+                    'message' => 'No tienes permisos para editar los datos de esta incidencia.',
                 ], 403);
             }
         }
@@ -662,9 +756,14 @@ class IncidenciaApiController extends Controller
         $data['total_horas_invertidas'] = $inc->total_horas_invertidas;
         $data['total_costo_intervencion'] = $inc->total_costo_intervencion;
         $data['fue_aceptada_por_tecnico'] = $inc->fueAceptadaPorTecnico();
+        $data['asignada_a_comercial'] = $inc->esAsignadaAComercial();
+        $data['puede_pedir_asignacion'] = IncidenciaAccess::canPedirAsignacion($user, $inc);
         $data['puede_tomar'] = IncidenciaAccess::canTomar($user, $inc);
+        $data['puede_editar_entrada'] = IncidenciaAccess::canEditarEntrada($user, $inc);
         $data['puede_editar'] = IncidenciaAccess::canEditarDatos($user, $inc);
         $data['puede_asignar'] = IncidenciaAccess::canAsignar($user, $inc);
+        $data['puede_editar_diagnostico'] = IncidenciaAccess::canEditarDiagnostico($user, $inc);
+        $data['puede_editar_campo'] = IncidenciaAccess::canEditarCampo($user, $inc);
         $data['puede_solicitar_campo'] = IncidenciaAccess::canSolicitarCampo($user, $inc);
         $data['puede_editar_cierre_tecnico'] = IncidenciaAccess::canEditarCierreTecnico($user, $inc);
         $data['puede_editar_cierre_comercial'] = IncidenciaAccess::canEditarCierreComercial($user, $inc);

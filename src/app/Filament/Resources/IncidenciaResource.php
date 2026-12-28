@@ -65,6 +65,28 @@ class IncidenciaResource extends Resource
     }
 
     /**
+     * Usuarios que pueden figurar como responsables en Asignación (incluye Comercial para diagnóstico remoto).
+     */
+    public static function getUsuariosAsignablesQuery(): Builder
+    {
+        $rolesValidos = [
+            'Técnico', 'tecnico', 'Tecnico',
+            'Especialista', 'especialista',
+            'Comercial', 'comercial',
+            'Supervisor', 'supervisor',
+            'Administrador', 'admin', 'superadmin',
+        ];
+
+        return User::query()
+            ->where('activo', true)
+            ->where(function (Builder $q) use ($rolesValidos) {
+                $q->whereHas('roles', fn ($r) => $r->whereIn('name', $rolesValidos))
+                    ->orWhereDoesntHave('roles');
+            })
+            ->orderBy('name');
+    }
+
+    /**
      * Solo Supervisor o Administrador tienen control total sobre todos los cambios de estado.
      * (Comercial y Técnico tienen transiciones acotadas validadas en IncidenciaAccess::canCambiarEstado.)
      */
@@ -221,16 +243,24 @@ class IncidenciaResource extends Resource
             ->schema([
                 Forms\Components\Tabs::make('FlujoIncidencia')
                     ->columnSpanFull()
-                    ->persistTabInQueryString()
+                    ->activeTab(fn () => match (request()->query('tab')) {
+                        'asignacion'     => 2,
+                        'diagnostico'    => 3,
+                        'campo'          => 4,
+                        'cierre'         => 5,
+                        'post-incidente' => 6,
+                        default          => 1,
+                    })
                     ->tabs([
-                        // ─── ENTRADA ───
+                        // ─── 1. ENTRADA ───
                         Forms\Components\Tabs\Tab::make('Entrada')
+                            ->id('entrada')
                             ->icon('heroicon-o-inbox-arrow-down')
-                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record))
                             ->schema([
                                 Forms\Components\Section::make('Canal de Entrada')
                                     ->description('El canal define la ubicación inicial en el tablero Kanban: Vía Directa o Sin Asignar.')
                                     ->columns(3)
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarEntrada(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Select::make('canal_entrada')
                                             ->label('Canal de Entrada')
@@ -286,6 +316,7 @@ class IncidenciaResource extends Resource
 
                                 Forms\Components\Section::make('Datos del Cliente, Sede y Equipo Afectado')
                                     ->columns(3)
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarEntrada(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Select::make('cliente_id')
                                             ->label('Cliente')
@@ -445,6 +476,7 @@ class IncidenciaResource extends Resource
                                 Forms\Components\Section::make('Matriz de Clasificación')
                                     ->description('El estado del flujo avanza automáticamente según las acciones y datos completados en cada ventana.')
                                     ->columns(3)
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarEntrada(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Select::make('tipo')
                                             ->label('Servicio Afectado')
@@ -497,6 +529,7 @@ class IncidenciaResource extends Resource
                                     ]),
 
                                 Forms\Components\Section::make('Descripción')
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarEntrada(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\TextInput::make('titulo')
                                             ->label('Asunto / Título de la Falla')
@@ -523,22 +556,43 @@ class IncidenciaResource extends Resource
 
                         // ─── ASIGNACIÓN ───
                         Forms\Components\Tabs\Tab::make('Asignación')
+                            ->id('asignacion')
                             ->icon('heroicon-o-paper-airplane')
-                            ->disabled(fn (?Incidencia $record, Get $get) => $record === null
-                                ? (empty($get('cliente_id')) || empty(trim((string) $get('titulo'))) || empty(trim((string) $get('descripcion'))))
-                                : false)
+                            ->disabled(fn (?Incidencia $record) => $record === null || !$record->tieneEntradaCompleta())
                             ->schema([
                                 Forms\Components\Section::make('Distribución y Equipo Convocado')
-                                    ->description('Al completar los datos obligatorios del diagnóstico, la incidencia sale de Vía Directa o Sin Asignar y pasa a Diagnóstico Técnico o Intervención en Campo.')
+                                    ->description('Asigna un responsable para habilitar la pestaña Diagnóstico Técnico. Si Comercial se la asigna a sí mismo, solo podrá realizar diagnóstico remoto (sin Intervención en Campo).')
                                     ->columns(3)
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canAsignar(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Select::make('tecnico_id')
-                                            ->label('Técnico / Especialista Principal')
-                                            ->relationship('tecnico', 'name', fn (Builder $query) => static::getUsuariosOperativosQuery())
+                                            ->label('Responsable Principal')
+                                            ->relationship('tecnico', 'name', fn (Builder $query) => static::getUsuariosAsignablesQuery())
                                             ->searchable()
                                             ->preload()
-                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canAsignar(auth()->user(), $record))
-                                            ->placeholder('Seleccione responsable...'),
+                                            ->required(fn (?Incidencia $record) => $record !== null && $record->tieneEntradaCompleta() && IncidenciaAccess::canAsignar(auth()->user(), $record))
+                                            ->live()
+                                            ->placeholder('Seleccione responsable...')
+                                            ->helperText(function ($state) {
+                                                if (!$state) {
+                                                    return null;
+                                                }
+                                                $u = User::find($state);
+                                                if ($u && IncidenciaAccess::isComercial($u)) {
+                                                    return 'Comercial asignado: solo diagnóstico técnico remoto (sin campo).';
+                                                }
+                                                return null;
+                                            })
+                                            ->afterStateUpdated(function (Set $set, $state) {
+                                                if (!$state) {
+                                                    return;
+                                                }
+                                                $u = User::find($state);
+                                                if ($u && IncidenciaAccess::isComercial($u)) {
+                                                    $set('requiere_visita_campo', false);
+                                                    $set('tipo_atencion', 'remoto');
+                                                }
+                                            }),
 
                                         Forms\Components\Select::make('tecnicos_convocados')
                                             ->label('Técnicos / Especialistas Convocados')
@@ -546,7 +600,6 @@ class IncidenciaResource extends Resource
                                             ->options(fn () => static::getUsuariosOperativosQuery()->pluck('name', 'id'))
                                             ->searchable()
                                             ->preload()
-                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canSolicitarCampo(auth()->user(), $record))
                                             ->placeholder('Agregar apoyo...'),
 
                                         Forms\Components\Select::make('brigada_id')
@@ -554,13 +607,11 @@ class IncidenciaResource extends Resource
                                             ->relationship('brigada', 'nombre')
                                             ->searchable()
                                             ->preload()
-                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canAsignar(auth()->user(), $record))
                                             ->placeholder('Sin brigada (opcional)'),
 
                                         Forms\Components\Select::make('departamento_asignado')
                                             ->label('Departamento Responsable')
                                             ->options(Incidencia::DEPARTAMENTO_LABELS)
-                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canAsignar(auth()->user(), $record))
                                             ->native(false),
 
                                         Forms\Components\DateTimePicker::make('fecha_asignacion')
@@ -597,94 +648,118 @@ class IncidenciaResource extends Resource
                                                     : 'Sin fecha límite';
                                             }),
                                     ]),
+                            ]),
+
+                        // ─── DIAGNÓSTICO TÉCNICO Y PLAN DE ACCIÓN ───
+                        Forms\Components\Tabs\Tab::make('Diagnóstico Técnico')
+                            ->id('diagnostico')
+                            ->icon('heroicon-o-cpu-chip')
+                            ->disabled(fn (?Incidencia $record) => $record === null
+                                || !$record->tieneEntradaCompleta()
+                                || !$record->tieneAsignacionBaseCompleta())
+                            ->schema([
+                                Forms\Components\Section::make('Modalidad de Atención')
+                                    ->description('Define si la incidencia se atiende por diagnóstico remoto o requiere Intervención en Campo.')
+                                    ->columns(2)
+                                    ->schema([
+                                        Forms\Components\Toggle::make('requiere_visita_campo')
+                                            ->label('¿Pasar a Intervención en Campo?')
+                                            ->helperText(fn (?Incidencia $record) => ($record && $record->esAsignadaAComercial())
+                                                ? 'No disponible: una incidencia asignada a Comercial solo puede atenderse por diagnóstico remoto.'
+                                                : 'Actívalo para habilitar la pestaña Intervención en Campo y generar la OT con Checklist y Materiales.')
+                                            ->live()
+                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canSolicitarCampo(auth()->user(), $record))
+                                            ->afterStateUpdated(function (Set $set, $state) {
+                                                $set('tipo_atencion', $state ? 'campo' : 'remoto');
+                                            }),
+
+                                        Forms\Components\Placeholder::make('modalidad_actual')
+                                            ->label('Ruta seleccionada')
+                                            ->content(fn (Get $get): string => $get('requiere_visita_campo')
+                                                ? 'Intervención en Campo (activa Checklist y Materiales)'
+                                                : 'Diagnóstico Remoto (OT sin Checklist ni Materiales)'),
+                                    ]),
 
                                 Forms\Components\Section::make('Diagnóstico Técnico y Plan de Acción')
-                                    ->description('Activa la Orden de Trabajo de diagnóstico remoto (sin Checklist ni Materiales). Completa los 3 campos obligatorios para avanzar.')
+                                    ->description('Activa la Orden de Trabajo correspondiente. Completa los 3 campos obligatorios para avanzar.')
                                     ->columns(2)
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarDiagnostico(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Textarea::make('diagnostico')
                                             ->label('Informe Diagnóstico / Síntomas Reproducidos')
                                             ->rows(3)
                                             ->columnSpanFull()
-                                            ->required(fn (?Incidencia $record) => $record !== null && in_array($record->estado, ['Asignada', 'En_Diagnostico'], true))
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                            ->required(fn (?Incidencia $record) => $record !== null
+                                                && $record->tieneAsignacionBaseCompleta()
+                                                && IncidenciaAccess::canEditarDiagnostico(auth()->user(), $record)
+                                                && in_array($record->estado, ['Asignada', 'En_Diagnostico'], true)),
 
                                         Forms\Components\Textarea::make('propuesta_solucion')
                                             ->label('Propuesta de Solución o Solución en sí')
                                             ->rows(3)
-                                            ->required(fn (?Incidencia $record) => $record !== null && in_array($record->estado, ['Asignada', 'En_Diagnostico'], true))
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                            ->required(fn (?Incidencia $record) => $record !== null
+                                                && $record->tieneAsignacionBaseCompleta()
+                                                && IncidenciaAccess::canEditarDiagnostico(auth()->user(), $record)
+                                                && in_array($record->estado, ['Asignada', 'En_Diagnostico'], true)),
 
                                         Forms\Components\TextInput::make('tiempo_estimado_horas')
                                             ->label('Tiempo Estimado (h)')
                                             ->numeric()
                                             ->step(0.5)
                                             ->minValue(0.25)
-                                            ->required(fn (?Incidencia $record) => $record !== null && in_array($record->estado, ['Asignada', 'En_Diagnostico'], true))
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                            ->required(fn (?Incidencia $record) => $record !== null
+                                                && $record->tieneAsignacionBaseCompleta()
+                                                && IncidenciaAccess::canEditarDiagnostico(auth()->user(), $record)
+                                                && in_array($record->estado, ['Asignada', 'En_Diagnostico'], true)),
 
                                         Forms\Components\Textarea::make('diagnostico_pruebas_logs')
                                             ->label('Registro de Pruebas / Logs (Opcional)')
-                                            ->rows(2)
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                            ->rows(2),
 
                                         Forms\Components\Textarea::make('diagnostico_causa_preliminar')
                                             ->label('Causa Preliminar / Hipótesis (Opcional)')
-                                            ->rows(2)
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                            ->rows(2),
 
                                         Forms\Components\Textarea::make('repuestos_sugeridos')
                                             ->label('Repuestos / Herramientas Sugeridas')
                                             ->rows(2)
-                                            ->columnSpanFull()
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                            ->columnSpanFull(),
                                     ]),
 
-                                Forms\Components\Section::make('Satisfacción Remota y Derivación a Campo')
+                                Forms\Components\Section::make('Satisfacción del Cliente (Acción Remota)')
                                     ->columns(2)
+                                    ->visible(fn (Get $get) => !$get('requiere_visita_campo'))
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarDiagnostico(auth()->user(), $record))
                                     ->schema([
-                                        Forms\Components\Toggle::make('requiere_visita_campo')
-                                            ->label('¿Pasar a Intervención en Campo?')
-                                            ->helperText('Puede activarlo Comercial, Técnico, Especialista o Supervisor. Habilita la ventana Intervención en Campo y la OT con Checklist y Materiales.')
-                                            ->live()
-                                            ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canSolicitarCampo(auth()->user(), $record))
-                                            ->columnSpanFull(),
-
                                         Forms\Components\Select::make('satisfaccion_remota_estado')
                                             ->label('Satisfacción del Cliente (Acción Remota)')
                                             ->options(Incidencia::SATISFACCION_REMOTA_LABELS)
                                             ->default('pendiente')
-                                            ->native(false)
-                                            ->visible(fn (Get $get) => !$get('requiere_visita_campo'))
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                            ->native(false),
 
                                         Forms\Components\FileUpload::make('satisfaccion_remota_evidencia')
                                             ->label('Evidencia de Satisfacción (Captura, Audio, Correo)')
                                             ->disk('public')
                                             ->directory('incidencias/satisfaccion-remota')
                                             ->openable()
-                                            ->downloadable()
-                                            ->visible(fn (Get $get) => !$get('requiere_visita_campo'))
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                            ->downloadable(),
 
                                         Forms\Components\Textarea::make('satisfaccion_remota_notas')
                                             ->label('Observaciones de la Atención Remota')
                                             ->rows(2)
-                                            ->columnSpanFull()
-                                            ->visible(fn (Get $get) => !$get('requiere_visita_campo'))
-                                            ->disabled(fn (?Incidencia $record) => $record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)),
+                                            ->columnSpanFull(),
                                     ]),
                             ]),
 
                         // ─── INTERVENCIÓN EN CAMPO ───
                         Forms\Components\Tabs\Tab::make('Intervención en Campo')
+                            ->id('campo')
                             ->icon('heroicon-o-wrench-screwdriver')
-                            ->disabled(fn (?Incidencia $record, Get $get) => ($record === null && !(bool) $get('requiere_visita_campo'))
-                                || ($record !== null && !$record->tieneCampoHabilitado() && !(bool) $get('requiere_visita_campo'))
-                                || ($record !== null && !IncidenciaAccess::canEditarDatos(auth()->user(), $record)))
+                            ->disabled(fn (?Incidencia $record) => $record === null || !$record->tieneCampoHabilitado())
                             ->schema([
                                 Forms\Components\Section::make('Checklist de Intervención')
                                     ->description('Se incluye automáticamente en la Orden de Trabajo de Intervención en Campo.')
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarCampo(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Repeater::make('checklist_intervencion')
                                             ->label('Pasos Ejecutados y Pruebas')
@@ -705,6 +780,7 @@ class IncidenciaResource extends Resource
                                     ]),
 
                                 Forms\Components\Section::make('Registro de Materiales y Repuestos Utilizados')
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarCampo(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Repeater::make('materiales_usados')
                                             ->label('Repuestos / Materiales (con serial)')
@@ -730,6 +806,7 @@ class IncidenciaResource extends Resource
 
                                 Forms\Components\Section::make('Evidencia Fotográfica Obligatoria (Antes / Después) y Acta de Conformidad')
                                     ->columns(2)
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarCampo(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\FileUpload::make('fotos_antes')
                                             ->label('Fotos ANTES de la intervención')
@@ -785,6 +862,7 @@ class IncidenciaResource extends Resource
                                 Forms\Components\Section::make('Segunda Intervención y Escalamiento a Nivel 3')
                                     ->description('Registra si se necesita una segunda visita o escalar a Inversiones y/o Desarrollo Tecnológico.')
                                     ->columns(2)
+                                    ->disabled(fn (?Incidencia $record) => !IncidenciaAccess::canEditarCampo(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Toggle::make('requiere_segunda_intervencion')
                                             ->label('¿Requiere segunda intervención?')
@@ -812,6 +890,7 @@ class IncidenciaResource extends Resource
 
                         // ─── CIERRE (3 ROLES) ───
                         Forms\Components\Tabs\Tab::make('Cierre')
+                            ->id('cierre')
                             ->icon('heroicon-o-check-badge')
                             ->disabled(fn (?Incidencia $record) => $record === null || !$record->tieneCierreHabilitado())
                             ->schema([
@@ -937,12 +1016,14 @@ class IncidenciaResource extends Resource
 
                         // ─── ANÁLISIS POST-INCIDENTE Y BASE DE CONOCIMIENTO ───
                         Forms\Components\Tabs\Tab::make('Análisis Post-Incidente y Base de Conocimiento')
+                            ->id('post-incidente')
                             ->icon('heroicon-o-light-bulb')
-                            ->disabled(fn (?Incidencia $record) => $record === null || !IncidenciaAccess::canAgregarAnalisisPostIncidente(auth()->user(), $record))
+                            ->disabled(fn (?Incidencia $record) => $record === null || $record->estado !== 'Cerrada')
                             ->schema([
                                 Forms\Components\Section::make('Análisis Post-Incidente y Base de Conocimiento')
-                                    ->description('Completado por Comercial o Supervisor una vez cerrada la incidencia.')
+                                    ->description('Completado por Comercial, Técnico/Especialista involucrado o Supervisor una vez cerrada la incidencia.')
                                     ->columns(2)
+                                    ->disabled(fn (?Incidencia $record) => $record === null || !IncidenciaAccess::canAgregarAnalisisPostIncidente(auth()->user(), $record))
                                     ->schema([
                                         Forms\Components\Toggle::make('postmortem_completado')
                                             ->label('Análisis Post-Incidente completado'),
@@ -1191,7 +1272,34 @@ class IncidenciaResource extends Resource
             ])
             ->actions([
                 Tables\Actions\ActionGroup::make([
-                    // ─── Acción para Técnico / Especialista: Tomar incidencia disponible ───
+                    // ─── Técnico / Especialista: Pedir asignación de incidencia sin asignar ───
+                    Tables\Actions\Action::make('pedir_asignacion')
+                        ->label('Pedir asignación')
+                        ->icon('heroicon-m-hand-raised')
+                        ->color('warning')
+                        ->visible(fn (Incidencia $record) => IncidenciaAccess::canPedirAsignacion(auth()->user(), $record))
+                        ->requiresConfirmation()
+                        ->modalHeading('Pedir asignación')
+                        ->modalDescription('Se notificará al supervisor y al comercial para que evalúen asignarte esta incidencia.')
+                        ->action(function (Incidencia $record) {
+                            $user = auth()->user();
+                            if (!$user || !IncidenciaAccess::canPedirAsignacion($user, $record)) {
+                                Notification::make()->title('No puedes pedir asignación en esta incidencia')->danger()->send();
+                                return;
+                            }
+                            $record->registrarDocumento(
+                                1,
+                                'solicitud_asignacion',
+                                "Solicitud de asignación de {$user->name}",
+                                "El técnico/especialista {$user->name} solicitó que se le asigne la incidencia {$record->codigo}.",
+                                null,
+                                false
+                            );
+                            IncidenciaNotificationService::notificarSolicitudAsignacion($record, $user);
+                            Notification::make()->title('Solicitud enviada')->body("Se notificó al supervisor y comercial sobre {$record->codigo}.")->success()->send();
+                        }),
+
+                    // ─── Supervisor / Admin: Tomar incidencia disponible ───
                     Tables\Actions\Action::make('tomar_incidencia')
                         ->label('Tomar incidencia')
                         ->icon('heroicon-m-hand-raised')
@@ -1215,7 +1323,7 @@ class IncidenciaResource extends Resource
                                 2,
                                 'acuse_recibo',
                                 "Incidencia tomada por {$user->name}",
-                                "El especialista {$user->name} aceptó la incidencia {$record->codigo}.",
+                                "El supervisor {$user->name} tomó la incidencia {$record->codigo}.",
                                 null,
                                 false
                             );

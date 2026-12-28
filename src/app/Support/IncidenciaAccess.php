@@ -124,6 +124,19 @@ class IncidenciaAccess
         return static::isSupervisorOrAdmin($user) || static::isComercial($user);
     }
 
+    public static function canPedirAsignacion(?User $user, Incidencia $incidencia): bool
+    {
+        if (!$user) {
+            return false;
+        }
+
+        if ($incidencia->estado !== 'Pendiente' || !empty($incidencia->tecnico_id)) {
+            return false;
+        }
+
+        return static::isTecnico($user);
+    }
+
     public static function canTomar(?User $user, Incidencia $incidencia): bool
     {
         if (!$user) {
@@ -138,7 +151,30 @@ class IncidenciaAccess
             return false;
         }
 
-        return static::isTecnico($user) || static::isSupervisorOrAdmin($user);
+        return static::isSupervisorOrAdmin($user);
+    }
+
+    public static function canEditarEntrada(?User $user, ?Incidencia $incidencia = null): bool
+    {
+        $user = $user ?? auth()->user();
+        if (!$user) {
+            return false;
+        }
+
+        if (static::isSupervisorOrAdmin($user)) {
+            return true;
+        }
+
+        if ($incidencia === null) {
+            return static::canCrear($user);
+        }
+
+        if (static::isComercial($user)) {
+            return empty($incidencia->tecnico_id)
+                && in_array($incidencia->estado, ['Registro_Diferido', 'Pendiente'], true);
+        }
+
+        return false;
     }
 
     public static function canAsignar(?User $user, ?Incidencia $incidencia = null): bool
@@ -153,7 +189,13 @@ class IncidenciaAccess
         }
 
         if (static::isComercial($user)) {
-            return $incidencia === null || !$incidencia->fueAceptadaPorTecnico();
+            if ($incidencia === null) {
+                return true;
+            }
+            if (in_array($incidencia->estado, ['Cerrada', 'Cancelada', 'En_Progreso', 'En_Espera', 'Resuelta', 'Revisada_Supervisor'], true)) {
+                return false;
+            }
+            return empty($incidencia->tecnico_id) || (int) $incidencia->tecnico_id === (int) $user->id;
         }
 
         return false;
@@ -163,6 +205,56 @@ class IncidenciaAccess
     {
         $user = $user ?? auth()->user();
         return static::isSupervisorOrAdmin($user) || static::isComercial($user);
+    }
+
+    public static function canEditarDiagnostico(?User $user, ?Incidencia $incidencia): bool
+    {
+        $user = $user ?? auth()->user();
+        if (!$user || !$incidencia) {
+            return false;
+        }
+
+        if (static::isSupervisorOrAdmin($user)) {
+            return true;
+        }
+
+        if (in_array($incidencia->estado, ['Cerrada', 'Cancelada', 'Registro_Diferido'], true)) {
+            return false;
+        }
+
+        if (static::isComercial($user)) {
+            // Comercial solo edita diagnóstico técnico si se la asignó a sí mismo
+            return !empty($incidencia->tecnico_id) && (int) $incidencia->tecnico_id === (int) $user->id;
+        }
+
+        if (static::isTecnico($user)) {
+            return static::esTecnicoInvolucrado($user, $incidencia);
+        }
+
+        return false;
+    }
+
+    public static function canEditarCampo(?User $user, ?Incidencia $incidencia): bool
+    {
+        $user = $user ?? auth()->user();
+        if (!$user || !$incidencia) {
+            return false;
+        }
+
+        if (static::isSupervisorOrAdmin($user)) {
+            return true;
+        }
+
+        if (in_array($incidencia->estado, ['Cerrada', 'Cancelada', 'Registro_Diferido'], true)) {
+            return false;
+        }
+
+        // Comercial nunca puede editar ni ejecutarse como intervención de campo
+        if (static::isTecnico($user)) {
+            return static::esTecnicoInvolucrado($user, $incidencia);
+        }
+
+        return false;
     }
 
     public static function canSolicitarCampo(?User $user, ?Incidencia $incidencia): bool
@@ -178,10 +270,17 @@ class IncidenciaAccess
             return false;
         }
         if (static::isComercial($user)) {
-            return true;
+            // Comercial NO puede asignarse la incidencia a sí mismo como intervención de campo
+            if ($incidencia === null) {
+                return false;
+            }
+            if ((int) $incidencia->tecnico_id === (int) $user->id) {
+                return false;
+            }
+            return !empty($incidencia->tecnico_id) && !$incidencia->esAsignadaAComercial();
         }
         if (static::isTecnico($user)) {
-            return $incidencia === null || static::esTecnicoInvolucrado($user, $incidencia);
+            return $incidencia !== null && static::esTecnicoInvolucrado($user, $incidencia);
         }
         return false;
     }
@@ -202,7 +301,11 @@ class IncidenciaAccess
         }
 
         if (static::isComercial($user)) {
-            return !$incidencia->fueAceptadaPorTecnico();
+            if (in_array($incidencia->estado, ['Cerrada', 'Cancelada'], true)) {
+                return false;
+            }
+            return empty($incidencia->tecnico_id)
+                || (int) $incidencia->tecnico_id === (int) $user->id;
         }
 
         if (static::isTecnico($user)) {
@@ -241,7 +344,7 @@ class IncidenciaAccess
             return true;
         }
         if (static::isComercial($user)) {
-            return in_array($incidencia->estado, ['Revisada_Supervisor', 'Cerrada'], true);
+            return in_array($incidencia->estado, ['Resuelta', 'Revisada_Supervisor', 'Cerrada'], true);
         }
         return false;
     }
@@ -320,7 +423,15 @@ class IncidenciaAccess
             return false;
         }
 
-        return static::isSupervisorOrAdmin($user) || static::isComercial($user);
+        if (static::isSupervisorOrAdmin($user) || static::isComercial($user)) {
+            return true;
+        }
+
+        if (static::isTecnico($user)) {
+            return static::esTecnicoInvolucrado($user, $incidencia);
+        }
+
+        return false;
     }
 
     public static function canGestionarDocumentos(?User $user, Incidencia $incidencia): bool
@@ -342,7 +453,10 @@ class IncidenciaAccess
         }
 
         if (static::isComercial($user)) {
-            return !$incidencia->fueAceptadaPorTecnico();
+            if (in_array($incidencia->estado, ['Cerrada', 'Cancelada'], true)) {
+                return false;
+            }
+            return empty($incidencia->tecnico_id) || (int) $incidencia->tecnico_id === (int) $user->id;
         }
 
         return false;

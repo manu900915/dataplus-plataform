@@ -57,7 +57,42 @@ class KanbanIncidencias extends Page
     }
 
     /**
-     * Permite que un Técnico/Especialista (o Supervisor) tome una incidencia sin asignar y dispara notificación.
+     * Permite que un Técnico/Especialista solicite asignación de una incidencia sin asignar y notifica a supervisores y comercial.
+     */
+    public function pedirAsignacion(int $incidenciaId): void
+    {
+        $user = auth()->user();
+        $incidencia = Incidencia::find($incidenciaId);
+
+        if (!$user || !$incidencia || !IncidenciaAccess::canPedirAsignacion($user, $incidencia)) {
+            Notification::make()
+                ->title('Acción no disponible')
+                ->body('No puedes solicitar asignación para esta incidencia en este momento.')
+                ->danger()
+                ->send();
+            return;
+        }
+
+        $incidencia->registrarDocumento(
+            1,
+            'solicitud_asignacion',
+            "Solicitud de asignación de {$user->name}",
+            "El técnico/especialista {$user->name} solicitó que se le asigne la incidencia {$incidencia->codigo} desde el Kanban.",
+            null,
+            false
+        );
+
+        IncidenciaNotificationService::notificarSolicitudAsignacion($incidencia, $user);
+
+        Notification::make()
+            ->title('Solicitud enviada')
+            ->body("Se notificó al supervisor y al comercial sobre {$incidencia->codigo}.")
+            ->success()
+            ->send();
+    }
+
+    /**
+     * Permite que un Supervisor/Admin tome una incidencia sin asignar y dispara notificación.
      */
     public function tomarIncidencia(int $incidenciaId): void
     {

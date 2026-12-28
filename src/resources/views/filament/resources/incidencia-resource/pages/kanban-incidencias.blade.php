@@ -369,6 +369,7 @@
                                     ->first();
                                 $puedeDescargarOt = $ultimaOt
                                     && \App\Support\IncidenciaAccess::canDescargarOImprimirOt(auth()->user(), $ultimaOt);
+                                $puedePedirAsignacion = \App\Support\IncidenciaAccess::canPedirAsignacion(auth()->user(), $inc);
                                 $puedeTomar = \App\Support\IncidenciaAccess::canTomar(auth()->user(), $inc);
                                 $slaVencido = $inc->fecha_limite
                                     && $inc->fecha_limite->isPast()
@@ -437,12 +438,22 @@
                                     >
                                         {{ \App\Support\IncidenciaAccess::canEditarDatos(auth()->user(), $inc) ? 'Editar' : 'Revisar' }}
                                     </a>
+                                    @if($puedePedirAsignacion)
+                                        <button
+                                            type="button"
+                                            wire:click="pedirAsignacion({{ $inc->id }})"
+                                            class="dp-ikb-link"
+                                            style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.14);cursor:pointer;"
+                                        >
+                                            Pedir asignación
+                                        </button>
+                                    @endif
                                     @if($puedeTomar)
                                         <button
                                             type="button"
                                             wire:click="tomarIncidencia({{ $inc->id }})"
                                             class="dp-ikb-link"
-                                            style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.14);cursor:pointer;"
+                                            style="color:#bae6fd;border-color:rgba(56,189,248,0.45);background:rgba(56,189,248,0.14);cursor:pointer;"
                                         >
                                             Tomar
                                         </button>

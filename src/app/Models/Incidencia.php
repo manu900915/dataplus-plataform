@@ -421,23 +421,43 @@ class Incidencia extends Model
             && !empty(trim((string) $this->descripcion));
     }
 
-    public function tieneAsignacionCompleta(): bool
+    public function tieneAsignacionBaseCompleta(): bool
+    {
+        return !empty($this->tecnico_id)
+            || in_array($this->estado, ['Asignada', 'En_Diagnostico', 'En_Progreso', 'En_Espera', 'Resuelta', 'Revisada_Supervisor', 'Cerrada'], true);
+    }
+
+    public function tieneDiagnosticoCompleto(): bool
     {
         return !empty(trim((string) $this->diagnostico))
             && !empty(trim((string) $this->propuesta_solucion))
             && ((float) ($this->tiempo_estimado_horas ?? 0)) > 0;
     }
 
+    public function tieneAsignacionCompleta(): bool
+    {
+        return $this->tieneDiagnosticoCompleto();
+    }
+
+    public function esAsignadaAComercial(): bool
+    {
+        if (empty($this->tecnico_id)) {
+            return false;
+        }
+        $tecnico = $this->relationLoaded('tecnico') ? $this->tecnico : User::find($this->tecnico_id);
+        return $tecnico !== null && \App\Support\IncidenciaAccess::isComercial($tecnico);
+    }
+
     public function tieneCampoHabilitado(): bool
     {
-        return (bool) $this->requiere_visita_campo
+        return ($this->tieneDiagnosticoCompleto() && (bool) $this->requiere_visita_campo)
             || in_array($this->estado, ['En_Progreso', 'En_Espera', 'Resuelta', 'Revisada_Supervisor', 'Cerrada'], true);
     }
 
     public function tieneCierreHabilitado(): bool
     {
-        return $this->tieneAsignacionCompleta()
-            || in_array($this->estado, ['En_Diagnostico', 'En_Progreso', 'En_Espera', 'Resuelta', 'Revisada_Supervisor', 'Cerrada'], true);
+        return $this->tieneDiagnosticoCompleto()
+            || in_array($this->estado, ['Resuelta', 'Revisada_Supervisor', 'Cerrada'], true);
     }
 
     public function tieneCierreTecnicoCompleto(): bool
@@ -807,10 +827,16 @@ class Incidencia extends Model
                     }
                 }
 
-                // Auto-avance desde Vía Directa / Sin Asignar / Asignada cuando Asignación está completa
+                // Si el responsable asignado es Comercial, no puede tener intervención de campo
+                if ($incidencia->requiere_visita_campo && $incidencia->esAsignadaAComercial()) {
+                    $incidencia->requiere_visita_campo = false;
+                    $incidencia->tipo_atencion = 'remoto';
+                }
+
+                // Auto-avance desde Vía Directa / Sin Asignar / Asignada cuando Diagnóstico Técnico está completo
                 if (
                     $incidencia->isDirty(['diagnostico', 'propuesta_solucion', 'tiempo_estimado_horas', 'requiere_visita_campo'])
-                    && $incidencia->tieneAsignacionCompleta()
+                    && $incidencia->tieneDiagnosticoCompleto()
                     && in_array($incidencia->estado, ['Registro_Diferido', 'Pendiente', 'Asignada'], true)
                 ) {
                     if (!$incidencia->fecha_asignacion) {
@@ -830,7 +856,9 @@ class Incidencia extends Model
                 } elseif (
                     $incidencia->isDirty('requiere_visita_campo')
                     && $incidencia->requiere_visita_campo
+                    && $incidencia->tieneDiagnosticoCompleto()
                     && $incidencia->estado === 'En_Diagnostico'
+                    && !$incidencia->esAsignadaAComercial()
                 ) {
                     $incidencia->estado = 'En_Progreso';
                     $incidencia->departamento_asignado = 'Operacion_Instalaciones';
