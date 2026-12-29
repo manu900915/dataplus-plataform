@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\OrdenTrabajoController;
 use App\Http\Controllers\PresupuestoController;
 use App\Http\Controllers\ProyectoKanbanController;
+use App\Http\Controllers\SolicitudPresupuestoController;
 
 // Landing page
 Route::get('/', function () {
@@ -35,6 +36,10 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/ordenes-trabajo/{ordenTrabajo}/imprimir', [OrdenTrabajoController::class, 'imprimir'])
         ->name('ordenes-trabajo.imprimir');
+
+    // Presupuesto Final de Solicitudes (exclusivo para Supervisores / Administradores)
+    Route::get('/solicitudes/{solicitud}/presupuesto-final/pdf', [SolicitudPresupuestoController::class, 'exportarPdf'])
+        ->name('solicitudes.presupuesto-final.pdf');
 });
 
 // Rutas de autenticación de Breeze (necesarias para el middleware)

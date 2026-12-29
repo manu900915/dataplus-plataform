@@ -15,6 +15,7 @@ class OrdenTrabajo extends Model
     protected $fillable = [
         'numero_ot',
         'incidencia_id',
+        'solicitud_servicio_id',
         'tipo_ot',
         'departamento_destino',
         'especialista_id',
@@ -54,6 +55,11 @@ class OrdenTrabajo extends Model
     public function incidencia(): BelongsTo
     {
         return $this->belongsTo(Incidencia::class, 'incidencia_id');
+    }
+
+    public function solicitudServicio(): BelongsTo
+    {
+        return $this->belongsTo(SolicitudServicio::class, 'solicitud_servicio_id');
     }
 
     public function especialista(): BelongsTo

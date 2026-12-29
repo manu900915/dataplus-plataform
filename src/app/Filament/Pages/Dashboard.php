@@ -109,7 +109,8 @@ class Dashboard extends Page
                 ->count();
             $maxPresupuesto = (float) (Proyecto::max('presupuesto_total') ?: 1);
 
-            $solicitudesPendientes = SolicitudServicio::where('estado', 'Pendiente_Aprobacion')->count();
+            $solicitudesPendientes = SolicitudServicio::whereIn('estado', ['Entrada', 'Pendiente_Aprobacion'])->count();
+            $verPresupuesto = \App\Support\SolicitudAccess::canVerPresupuesto(auth()->user());
             $solicitudesRecientes = SolicitudServicio::with('cliente')
                 ->latest()
                 ->take(4)
@@ -118,9 +119,10 @@ class Dashboard extends Page
                     'id'          => $s->id,
                     'codigo'      => $s->codigo,
                     'titulo'      => $s->titulo,
-                    'cliente'     => $s->cliente?->nombre ?? 'Sin cliente',
+                    'cliente'     => $s->cliente?->nombre ?? ($s->nombre_contacto ?: 'Sin cliente'),
                     'estado'      => $s->estado,
-                    'presupuesto' => (float) $s->presupuesto_estimado,
+                    'etapa_label' => $s->etapa_label,
+                    'presupuesto' => $verPresupuesto ? (float) ($s->presupuesto_final ?? $s->presupuesto_estimado ?? 0) : 0,
                     'prioridad'   => $s->prioridad,
                 ])->all();
 

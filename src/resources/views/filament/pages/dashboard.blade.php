@@ -809,9 +809,10 @@
                                         <p style="font-size: 0.75rem; font-weight: 700; color: #38bdf8; margin: 0;">${{ number_format($s['presupuesto'], 2) }}</p>
                                     @endif
                                     <span style="padding: 0.15rem 0.45rem; border-radius: 0.35rem; font-size: 0.625rem; font-weight: 700; text-transform: uppercase;
-                                        {{ $s['estado'] === 'Pendiente_Aprobacion' ? 'background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3);' :
-                                           'background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.3);' }}">
-                                        {{ $s['estado'] === 'Pendiente_Aprobacion' ? 'Por Aprobar' : 'Aprobada' }}
+                                        {{ in_array($s['estado'], ['Entrada', 'Pendiente_Aprobacion', 'No_Asignada'], true) ? 'background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3);' :
+                                           (in_array($s['estado'], ['No_Aprobada', 'Rechazada'], true) ? 'background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(248, 113, 113, 0.3);' :
+                                           'background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.3);') }}">
+                                        {{ $s['etapa_label'] ?? (\App\Models\SolicitudServicio::ESTADO_LABELS[$s['estado']] ?? $s['estado']) }}
                                     </span>
                                 </div>
                             </div>
